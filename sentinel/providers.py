@@ -46,7 +46,7 @@ class Prometheus:
         self.base_url = base_url.rstrip("/")
         self.opener = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
 
-    def query(self, endpoint, params, result_type):
+    def query(self, endpoint, params, result_type, *, multiple=False):
         url = self.base_url + "/api/v1/" + endpoint + "?" + urllib.parse.urlencode(params)
         try:
             request = urllib.request.Request(url, headers={"Accept": "application/json"})
@@ -59,9 +59,11 @@ class Prometheus:
             if payload["status"] != "success" or data["resultType"] != result_type:
                 return None
             result = data["result"]
-            if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
+            if not isinstance(result, list) or not all(isinstance(row, dict) for row in result):
                 return None
-            return result[0]
+            if multiple:
+                return result
+            return result[0] if len(result) == 1 else None
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             return None
 

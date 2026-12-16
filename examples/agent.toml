@@ -24,3 +24,14 @@ url = "http://127.0.0.1:9090"
 [sysstat]
 enabled = false
 directory = "/var/log/sysstat"
+
+[containers]
+provider = "disabled"
+names = []
+# provider = "cadvisor" requires enabled Prometheus.
+# provider = "helper" reads a separate local status snapshot.
+# helper_directory = "/run/homelab-sentinel-oss"
+# helper_owner_uid = 0
+# helper_max_age_seconds = 120
+# cadvisor_job = "cadvisor"
+# cadvisor_instance = "example.invalid:8080"

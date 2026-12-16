@@ -1,7 +1,7 @@
 """Initial common collector; no network upload or privileged operations."""
 import time
 import subprocess
-from . import __version__, checks, providers
+from . import __version__, checks, providers, containers
 
 
 def attempt(func, *args, default=None):
@@ -26,6 +26,16 @@ def collect(config, local_only=False):
         cpu_history = attempt(providers.sysstat_history, config.sysstat_directory, now, default=[])
     if cpu is None:
         cpu = attempt(checks.cpu_percent, config.cpu_sample_seconds)
+    container_states, targets = {}, {}
+    if config.container_provider == "helper":
+        container_states, targets["docker"] = containers.read_helper_status(config)
+    elif config.container_provider == "cadvisor":
+        if local_only:
+            container_states = containers.unknown(config.container_names)
+            targets["cadvisor"] = None
+        else:
+            container_states, targets["cadvisor"] = containers.cadvisor_status(
+                config, providers.Prometheus(config.prometheus_url), int(time.time()))
     infrastructure = {}
     if config.dns_enabled:
         infrastructure["dns_local"] = None if local_only else checks.dns_local(config.dns_server, config.dns_name)
@@ -49,5 +59,7 @@ def collect(config, local_only=False):
             "uptime_seconds": attempt(checks.uptime),
         },
         "history": {"cpu": cpu_history, "ram": ram_history},
+        "containers": container_states,
+        "targets": targets,
         "infrastructure": infrastructure,
     }
