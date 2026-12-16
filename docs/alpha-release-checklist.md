@@ -20,7 +20,8 @@ Target: v0.1.0-alpha.1. Keep the repository private until the maintainer explici
 - [x] Maintainer confirmed original scripts were developed jointly with AI assistance; application imports, tracked inventory and external CI action licenses reviewed. Dependency and provenance scope recorded in THIRD_PARTY_NOTICES.md. No independent originality or transitive dependency audit claimed.
 - [x] Internal trust-boundary review documented in [alpha-security-review.md](alpha-security-review.md); revised upload preflight passed offline and target regression tests. No independent penetration test claimed.
 - [x] Add security reporting instructions, contribution guidance, release notes, and beginner-oriented setup with local-only defaults.
-- [ ] Complete and review public-facing README showcase, authentic offline demo screenshots, architecture diagram and links before visibility change; enable and verify private vulnerability reporting immediately after making the repository public (feature for public repositories).
+- [x] Add public-facing README showcase, authentic offline demo screenshots, architecture diagram and individual widget gallery. All six PNG blobs verified against the prepared metadata-free originals; no production screenshots included.
+- [ ] Maintainer visual review of rendered README, gallery and public-facing links before visibility change; enable and verify private vulnerability reporting immediately after making the repository public (feature for public repositories).
 - [x] Align agent/widget version metadata and documentation to 0.1.0-alpha.1; preserve legacy Worker version support and add version-contract regression tests.
 - [x] Alpha version contract validated with real HTTPS upload and authenticated readback, plus backward compatibility regression tests.
 - [ ] Verify release tag target and artifact contents.

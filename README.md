@@ -8,6 +8,10 @@ Lightweight, privacy-first infrastructure monitoring for self-hosters. Start wit
 
 Python 3.11+ and the standard library only for the agent; Node.js 22+ for Worker tests. This is an early alpha, not a production replacement. Ubuntu 24.04 with systemd is the initial tested Linux installation target.
 
+[![Homelab Sentinel: five genuine iOS demo widget layouts with synthetic single-host and dual-host data](docs/images/widget-showcase.png)](widget/README.md#widget-gallery)
+
+*Actual Scriptable demo previews, cropped and arranged for presentation. All displayed monitoring data are synthetic.*
+
 ## At a glance
 
 | Local monitoring | Remote monitoring | Mobile access |
@@ -20,7 +24,7 @@ Start small: one Linux host, no cloud account and no credentials. Add remote acc
 
 ## Widget showcase
 
-The standalone Scriptable widget offers single-host and multi-host demos with synthetic data. Try all three widget sizes without installing the collector or creating a Cloudflare account. See the [widget demo guide](widget/README.md#try-without-any-server).
+The standalone Scriptable widget offers single-host and multi-host demos with synthetic data. Try all three widget sizes without installing the collector or creating a Cloudflare account. See the [full-size screenshot gallery](widget/README.md#widget-gallery) and [widget demo guide](widget/README.md#try-without-any-server).
 
 ## How it works
 

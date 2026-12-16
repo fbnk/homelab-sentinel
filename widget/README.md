@@ -2,6 +2,22 @@
 
 A standalone read-only iOS widget for the Sentinel v1 status API. One host is enough. Multiple hosts and DNS redundancy are optional.
 
+## Widget gallery
+
+Actual iOS Scriptable previews using the built-in synthetic demos. Preview chrome removed; widget content unchanged. Click an image to view it at full size.
+
+| Single host · Small | Single host · Medium |
+| --- | --- |
+| [<img src="../docs/images/single-small.png" width="170" alt="Small single-host demo">](../docs/images/single-small.png) | [<img src="../docs/images/single-medium.png" width="360" alt="Medium single-host demo">](../docs/images/single-medium.png) |
+
+| Single host · Large | Multi host · Large |
+| --- | --- |
+| [<img src="../docs/images/single-large.png" width="360" alt="Large single-host demo with service checks">](../docs/images/single-large.png) | [<img src="../docs/images/multi-large.png" width="360" alt="Large dual-host demo with DNS and container status">](../docs/images/multi-large.png) |
+
+**Multi host · Medium**
+
+[<img src="../docs/images/multi-medium.png" width="360" alt="Medium dual-host demo">](../docs/images/multi-medium.png)
+
 ## Try without any server
 
 1. Install Scriptable on the iPhone or iPad.
