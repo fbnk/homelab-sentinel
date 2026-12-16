@@ -1,0 +1,13 @@
+# Template only. Use a separate test Worker and KV namespace.
+name = "homelab-sentinel-preview"
+main = "index.mjs"
+compatibility_date = "2026-01-01"
+
+[vars]
+DNS_HOSTS = '[]'
+
+[[kv_namespaces]]
+binding = "STATUS_KV"
+id = "REPLACE_WITH_SEPARATE_TEST_NAMESPACE_ID"
+
+# Configure READ_TOKEN and WRITE_TOKENS using Worker secrets, never here.

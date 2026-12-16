@@ -1,0 +1,136 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {webcrypto} from "node:crypto";
+import {handle} from "./index.mjs";
+import {MAX_BODY, validSnapshot} from "./schema.mjs";
+
+if (!globalThis.crypto) globalThis.crypto = webcrypto;
+const now = 1800000000;
+const read = "a".repeat(64), one = "b".repeat(64), two = "c".repeat(64);
+function environment() {
+  const store = new Map();
+  return {READ_TOKEN: read, WRITE_TOKENS: JSON.stringify({"node-a":one,"node-b":two}),
+    DNS_HOSTS: '["node-a","node-b"]', STATUS_KV: {
+      get: async k => store.get(k) ?? null, put: async (k,v) => {store.set(k,v);}},
+    store};
+}
+function snapshot(host = "node-a", vip = true) {
+  return {schema_version:1, agent_version:"0.1.0.dev5", host, generated_at:now,
+    metrics:{cpu_pct:0,ram_pct:25,disk_pct:50,ram_total_bytes:100,disk_free_bytes:200,uptime_seconds:300},
+    history:{cpu:[],ram:[]},containers:{web:true, db:null},targets:{docker:true},
+    infrastructure:{vip_present:vip,keepalived:true,dns_local:true}};
+}
+function req(path="/v1/status", token=read, data, method=data === undefined ? "GET" : "POST", headers={}) {
+  return new Request("https://example.invalid"+path,{method,headers:{
+    Authorization:"Bearer "+token,"Content-Type":"application/json",...headers},
+    ...(data === undefined ? {} : {body:typeof data === "string" ? data : JSON.stringify(data)})});
+}
+const upload = (env, host="node-a", token=one, data=snapshot(host), at=now) =>
+  handle(req("/v1/status/"+host,token,data),env,at);
+const status = (env,at=now) => handle(req(),env,at);
+
+test("authenticated roundtrip and private cache policy",async()=>{
+  const env=environment();
+  const written=await upload(env);
+  assert.equal(written.status,204);
+  const result=await status(env);
+  assert.equal(result.status,200);
+  assert.match(result.headers.get("Cache-Control"),/no-store/);
+  const body=await result.json();
+  assert.equal(body.hosts["node-a"].state,"fresh");
+  assert.equal(body.hosts["node-b"].state,"unknown");
+  assert.deepEqual(body.hosts["node-a"].data,snapshot());
+  assert.equal(body.dns.state,"unknown");
+});
+test("read and per-host write authorization",async()=>{
+  const env=environment();
+  for(const token of [read,two,"bad"]) assert.equal((await upload(env,"node-a",token)).status,401);
+  assert.equal((await status({...env,READ_TOKEN:one})).status,503);
+  assert.equal((await handle(req("/v1/status",one),env,now)).status,401);
+  assert.equal((await upload(env,"unknown",one)).status,401);
+  assert.equal(env.store.size,0);
+});
+test("route and media restrictions",async()=>{
+  const env=environment();
+  assert.equal((await handle(req("/status"),env,now)).status,404);
+  assert.equal((await handle(req("/v1/status","bad",{}),env,now)).status,405);
+  assert.equal((await handle(req("/v1/status/node-a",one,{},"POST",{"Content-Type":"text/plain"}),env,now)).status,415);
+});
+test("bounded body and malformed JSON",async()=>{
+  const env=environment();
+  assert.equal((await upload(env,"node-a",one,"{")).status,400);
+  assert.equal((await upload(env,"node-a",one,"x".repeat(MAX_BODY+1))).status,413);
+  assert.equal(env.store.size,0);
+});
+test("strict schema, types, host identity and unknown fields",async()=>{
+  const env=environment();
+  for(const data of [{...snapshot(),host:"node-b"},{...snapshot(),secret:"not allowed"},
+    {...snapshot(),metrics:{...snapshot().metrics,cpu_pct:101}},
+    {...snapshot(),containers:{web:1}},
+    {...snapshot(),infrastructure:{unexpected:true}},
+    {...snapshot(),history:{cpu:[[now,1]],ram:[]}}])
+    assert.equal((await upload(env,"node-a",one,data)).status,400);
+});
+test("history and recovery wire format",()=>{
+  const data=snapshot();
+  const end=Math.floor(now/1800)*1800;
+  data.history.cpu=Array.from({length:49},(_,i)=>[end-(48-i)*1800,i===0?0:null]);
+  data.recovery={source_host:"node-b",repository_host:"node-a",
+    last_success:new Date((now-60)*1000).toISOString(),last_full_check:null,
+    last_maintenance_success:null,repository_bytes:90,budget_bytes:100,
+    storage_status:"warning",backup_status:"ok",timer_status:"ok",monitor_status:"unknown",
+    freshness_status:"ok",integrity_status:"unknown"};
+  assert.equal(validSnapshot(data,"node-a"),true);
+  data.recovery.repository_host="node-b";
+  assert.equal(validSnapshot(data,"node-a"),false);
+});
+test("age limits, stale heartbeat and best-effort replay rejection",async()=>{
+  const env=environment();
+  for(const generated_at of [now-301,now+31])
+    assert.equal((await upload(env,"node-a",one,{...snapshot(),generated_at})).status,400);
+  assert.equal((await upload(env)).status,204);
+  assert.equal((await upload(env)).status,409);
+  const body=await (await status(env,now+541)).json();
+  assert.equal(body.hosts["node-a"].state,"stale");
+});
+test("DNS healthy, no owner, multiple owners, failed probe and missing data",async()=>{
+  for(const [a,b,state,reason] of [
+    [snapshot(),snapshot("node-b",false),"healthy",null],
+    [snapshot(),snapshot("node-b",true),"degraded","vip_conflict"],
+    [snapshot("node-a",false),snapshot("node-b",false),"degraded","vip_conflict"],
+    [snapshot(),{...snapshot("node-b",false),infrastructure:{vip_present:false,dns_local:false,keepalived:true}},"degraded","dns_or_keepalived_failed"],
+    [snapshot(),{...snapshot("node-b",false),infrastructure:{vip_present:false}},"unknown","missing_observation"]]){
+    const env=environment();
+    assert.equal((await upload(env,"node-a",one,a)).status,204);
+    assert.equal((await upload(env,"node-b",two,b)).status,204);
+    const body=await (await status(env)).json();
+    assert.equal(body.dns.state,state);
+    assert.equal(body.dns.reason,reason);
+    if(state==="healthy") assert.equal(body.dns.owner,"node-a");
+  }
+});
+test("malformed stored record and backend failure",async()=>{
+  const env=environment();
+  env.store.set("sentinel:v1:node-a","bad");
+  assert.equal((await (await status(env)).json()).hosts["node-a"].state,"unknown");
+  env.STATUS_KV.get=async()=>{throw Error("private diagnostic");};
+  const result=await status(env);
+  assert.equal(result.status,503);
+  assert.deepEqual(await result.json(),{error:"service_unavailable"});
+});
+test("invalid deployment configuration fails closed",async()=>{
+  const env=environment();
+  for(const invalid of [{WRITE_TOKENS:JSON.stringify({"node-a":one,"node-b":one})},
+    {DNS_HOSTS:'["node-a","missing"]'}, {READ_TOKEN:"bad"}])
+    assert.equal((await status({...env,...invalid})).status,503);
+});
+test("real Python collector wire contract", {skip:!process.env.SENTINEL_FIXTURE}, async()=>{
+  const data=JSON.parse(readFileSync(process.env.SENTINEL_FIXTURE,"utf8"));
+  const env=environment();
+  env.WRITE_TOKENS=JSON.stringify({[data.host]:one});
+  env.DNS_HOSTS="[]";
+  assert.equal((await upload(env,data.host,one,data,data.generated_at)).status,204);
+  const result=await (await status(env,data.generated_at)).json();
+  assert.deepEqual(result.hosts[data.host].data,data);
+});

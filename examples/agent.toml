@@ -58,3 +58,8 @@ enabled = false
 budget_bytes = 10737418240
 backup_max_age_hours = 26
 integrity_max_age_hours = 192
+
+[transport]
+enabled = false
+# url = "https://sentinel-preview.example.invalid"
+# token_file = "/run/credentials/example.service/write_token"
