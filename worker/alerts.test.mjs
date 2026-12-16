@@ -79,13 +79,13 @@ test("alert policy: DNS group requires new observations from both hosts",()=>{
     result.dns={state};return result;
   };
   const members=["a","b"];
-  const first=step({},dns(1000,1000,"degraded"),members);
-  const repeated=step(first.state,dns(1001,1000,"degraded"),members);
+  const first=step({},dns(1000,1010,"degraded"),members);
+  const repeated=step(first.state,dns(1001,1010,"degraded"),members);
   assert.deepEqual(keys(repeated),[]);
-  const confirmed=step(repeated.state,dns(1001,1001,"degraded"),members);
+  const confirmed=step(repeated.state,dns(1001,1011,"degraded"),members);
   assert.deepEqual(keys(confirmed),[["group:dns","opened"]]);
-  const unknown=step(confirmed.state,dns(1002,1002,"unknown"),members);
+  const unknown=step(confirmed.state,dns(1002,1012,"unknown"),members);
   assert.equal(unknown.state["group:dns"].active,true);
-  assert.deepEqual(keys(step(unknown.state,dns(1003,1003,"healthy"),members)),
+  assert.deepEqual(keys(step(unknown.state,dns(1003,1013,"healthy"),members)),
     [["group:dns","resolved"]]);
 });
