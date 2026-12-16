@@ -11,8 +11,9 @@ Target: v0.1.0-alpha.1. Keep the repository private until the maintainer explici
 ## Publication blockers
 
 - [x] Maintainer confirmed MIT and Copyright (c) 2026 fbnk. LICENSE, THIRD_PARTY_NOTICES.md and separate OFL notice added; original embedded notice retained.
-- [ ] Complete review of the derived outline distribution and provenance, including reserved font name usage.
-- [ ] Inspect all tracked files and reachable Git history, including deleted files, for credentials, private deployment identifiers, local addresses, personal metadata and copied private logs. Inspect public-facing PR/issue text, comments, attachments, Actions logs/artifacts and commit author metadata separately. Git ignore rules are not evidence of clean history.
+- [x] Verify upstream font and license blob identities, compare both retained OFL notices with upstream, and review reserved font name usage. Standalone widget includes MIT notice for application code. Exact contour regeneration has not been independently repeated.
+- [x] Historical privacy scan of available Git objects, seven PR refs and 176 CI attempts; credential and email candidates classified. Maintainer accepts first-name visibility. No critical findings for the tested patterns.
+- [ ] Final delta privacy scan and remaining repository publication surfaces (settings, releases, wiki/discussions if enabled, attachments and metadata). Git ignore rules are not evidence of clean history.
 - [ ] Resolve any sensitive findings before changing visibility; revoke or rotate exposed credentials as necessary. Do not copy secret values into a report.
 - [ ] Review application and third-party code provenance, dependencies and applicable notices.
 - [ ] Review trust boundaries: root installer/helper, Docker daemon, systemd credential path, API authentication and validation, remote notification delivery, and widget token handling.
