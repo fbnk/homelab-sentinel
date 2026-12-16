@@ -17,8 +17,10 @@ Target: v0.1.0-alpha.1. Keep the repository private until the maintainer explici
 - [ ] Resolve any sensitive findings before changing visibility; revoke or rotate exposed credentials as necessary. Do not copy secret values into a report.
 - [ ] Review application and third-party code provenance, dependencies and applicable notices.
 - [ ] Review trust boundaries: root installer/helper, Docker daemon, systemd credential path, API authentication and validation, remote notification delivery, and widget token handling.
-- [ ] Add security reporting instructions, contribution guidance, release notes, and beginner-oriented setup with local-only defaults.
-- [ ] Align agent/widget version metadata and documentation. Verify release tag target and artifact contents.
+- [x] Add security reporting instructions, contribution guidance, release notes, and beginner-oriented setup with local-only defaults.
+- [ ] Verify private vulnerability reporting is enabled before publication, and review public-facing documentation and links.
+- [x] Align agent/widget version metadata and documentation to 0.1.0-alpha.1; preserve legacy Worker version support and add version-contract regression tests.
+- [ ] Validate final version contract, release tag target and artifact contents.
 - [ ] Maintainer review and explicit authorization before publication/tagging a public release.
 
 ## Known limitations to retain in release notes
