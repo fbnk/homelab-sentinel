@@ -6,7 +6,8 @@ Target: v0.1.0-alpha.1. Keep the repository private until the maintainer explici
 
 - [x] dev7 merged; installation, managed update and uninstall accepted on Ubuntu 24.04.
 - [x] 111 Python tests passed on the dev7 candidate; final dev7 push and PR CI passed.
-- [ ] Final release candidate tests and CI.
+- [x] Functional candidate 1bff5fe: macOS 113 Python and 53 executed JavaScript tests passed (one Linux fixture test skipped locally); push and PR CI passed. Ubuntu fresh install with helper, local collector, active helper timer rejection, actual HTTPS upload, authenticated alpha version readback, iOS large live preview, uninstall and original configuration restoration accepted.
+- [ ] Final exact release HEAD CI after documentation changes.
 
 ## Publication blockers
 
@@ -16,11 +17,12 @@ Target: v0.1.0-alpha.1. Keep the repository private until the maintainer explici
 - [ ] Final delta privacy scan and remaining repository publication surfaces (settings, releases, wiki/discussions if enabled, attachments and metadata). Git ignore rules are not evidence of clean history.
 - [ ] Resolve any sensitive findings before changing visibility; revoke or rotate exposed credentials as necessary. Do not copy secret values into a report.
 - [ ] Review application and third-party code provenance, dependencies and applicable notices.
-- [ ] Review trust boundaries: root installer/helper, Docker daemon, systemd credential path, API authentication and validation, remote notification delivery, and widget token handling.
+- [x] Internal trust-boundary review documented in [alpha-security-review.md](alpha-security-review.md); revised upload preflight passed offline and target regression tests. No independent penetration test claimed.
 - [x] Add security reporting instructions, contribution guidance, release notes, and beginner-oriented setup with local-only defaults.
 - [ ] Verify private vulnerability reporting is enabled before publication, and review public-facing documentation and links.
 - [x] Align agent/widget version metadata and documentation to 0.1.0-alpha.1; preserve legacy Worker version support and add version-contract regression tests.
-- [ ] Validate final version contract, release tag target and artifact contents.
+- [x] Alpha version contract validated with real HTTPS upload and authenticated readback, plus backward compatibility regression tests.
+- [ ] Verify release tag target and artifact contents.
 - [ ] Maintainer review and explicit authorization before publication/tagging a public release.
 
 ## Known limitations to retain in release notes
