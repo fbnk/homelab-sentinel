@@ -642,6 +642,12 @@ def uninstall_preflight(host):
     return raw, old
 
 
+def require_removal_mode(path, mode):
+    info = path.lstat()
+    if info.st_gid != 0 or stat.S_IMODE(info.st_mode) != mode:
+        raise ValueError(f"Unexpected managed path permissions: {path}")
+
+
 def removal_plan(raw, old, *, app=APP, units=UNITS, runtime=Path("/run") / NAME):
     """Only managed files, their empty directories and known helper snapshots."""
     manifest = app / MANIFEST_NAME
@@ -674,14 +680,12 @@ def removal_plan(raw, old, *, app=APP, units=UNITS, runtime=Path("/run") / NAME)
         directories.insert(0, runtime)
     for path in files:
         trusted_file(path)
-        info = path.lstat()
-        if info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o644:
-            raise ValueError(f"Unexpected managed file permissions: {path}")
+        require_removal_mode(path, 0o644)
     for path in directories:
         trusted_directory(path)
-        info = path.lstat()
-        if info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o755:
-            raise ValueError(f"Unexpected managed directory permissions: {path}")
+        require_removal_mode(path, 0o755)
+        if path.is_mount():
+            raise ValueError(f"Refusing to remove mounted directory: {path}")
     return files, directories
 
 
