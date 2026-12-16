@@ -44,7 +44,9 @@ export async function sendPushover(env, events, fetcher = fetch) {
   const body = new URLSearchParams({token,user,title,message,priority:"0"});
   try {
     const response = await fetcher(ENDPOINT,{
-      method:"POST",body,redirect:"error",signal:AbortSignal.timeout(10000),
+      // Cloudflare compatibility dates before 2026-12-22 may reject "error"
+      // before sending. Manual mode never follows redirects; non-200 fails below.
+      method:"POST",body,redirect:"manual",signal:AbortSignal.timeout(10000),
       headers:{"Content-Type":"application/x-www-form-urlencoded","Accept":"application/json"}
     });
     if (response.status !== 200) {
