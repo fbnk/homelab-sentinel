@@ -1,6 +1,6 @@
 # Installation and hardening (dev7 development preview)
 
-Start with one Linux server. No Docker, second server, cloud account or notification service is required for the local-only collector. For remote status and widgets, use a separately configured HTTPS Worker. This directory contains reviewable templates, not an automatic installer. Do not install over an existing Sentinel deployment.
+Start with one Linux server. No Docker, second server, cloud account or notification service is required for the local-only collector. For remote status and widgets, use a separately configured HTTPS Worker. This directory contains reviewable templates and an explicit fresh local-only installer. Do not install over an existing Sentinel deployment.
 
 ## Prerequisites and planned layout
 
@@ -33,7 +33,19 @@ Follow ../worker/README.md to create a dedicated preview Worker and per-host wri
 
 Remote mode can contact configured network probes as well as the Worker; it is not an egress allowlist. No inbound service is added. Only enable the optional drop-in after testing the dedicated endpoint and reviewing the data sent. The read token belongs on the widget device, not on the collector.
 
-## Acceptance gates (not installation commands yet)
+## Installer plan and fresh installation
+
+From the repository root, on macOS or Linux:
+
+    python3 deploy/install.py --host example-host --plan
+
+The plan lists intended paths only. It does not check the live systemd manager, create files, use credentials or contact the network. The host identifier must match the eventual Worker configuration if remote upload is added later.
+
+The separate --install mode is intentionally not an automatic start. It requires a running Linux systemd manager, root, Python 3.11+ and a reviewed, administrator-controlled copy of the source tree (including its parent directories). Do not invoke an installer with sudo directly from a writable user checkout. The installer refuses existing destination directories, unit definitions, conflicting drop-ins and enablement links found in the manager's unit search paths. It writes new files exclusively, verifies units with systemd-analyze, and reloads the manager. It does not start or enable either unit, configure secrets or turn on networking. Existing installations are not upgraded.
+
+On a normal installation error, the installer attempts to remove only paths it created during that run. It cannot guarantee recovery after power loss, SIGKILL or concurrent administrator changes. Inspect any rollback warning before retrying. Do not remove unrelated units or configuration to bypass collision checks. Global/prefix-wide drop-ins are deliberately rejected until their effects can be reviewed. Actual root installation and subsequent manual service activation will be documented after target-system tests.
+
+## Acceptance gates
 
 - Verify units and effective drop-ins on the target distribution, including credential ownership/mode and root-controlled paths.
 - Run a one-shot local baseline, confirm non-root execution and isolation, then exercise actual timer recurrence.
@@ -41,4 +53,4 @@ Remote mode can contact configured network probes as well as the Worker; it is n
 - Verify stop, uninstall and rollback behavior; preserve existing configuration and unrelated services.
 - Review the privileged helper separately. Docker status and DNS/recovery helpers are not installed by these templates.
 
-No service has been installed by this repository change. Automated installation, collision checks, credential provisioning, helper units, rollback and runtime validation are still pending. Do not enable the timer from this document alone.
+No service has been installed by this repository change. Fresh local installation and best-effort rollback are implemented and covered by offline tests; real systemd preflight/installation, credential provisioning, helper units, update/uninstall and runtime validation remain pending. Do not enable the timer from this document alone.
