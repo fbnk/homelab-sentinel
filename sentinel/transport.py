@@ -8,6 +8,7 @@ import urllib.error
 import urllib.request
 from urllib.parse import quote
 
+from . import __version__
 from .config import identifier, load_transport
 from .providers import NoRedirect
 
@@ -42,7 +43,7 @@ def send_snapshot(config, snapshot):
         settings.url + "/v1/status/" + quote(config.name, safe=""),
         data=body, method="POST",
         headers={"Authorization": "Bearer " + token, "Content-Type": "application/json",
-                 "Accept": "application/json"},
+                 "Accept": "application/json", "User-Agent": f"Homelab-Sentinel/{__version__}"},
     )
     opener = urllib.request.build_opener(NoRedirect(), urllib.request.ProxyHandler({}))
     try:
