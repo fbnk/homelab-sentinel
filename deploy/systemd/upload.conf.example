@@ -10,5 +10,5 @@ ExecStart=/usr/bin/python3 -B -m sentinel --config /etc/homelab-sentinel-oss/age
 LoadCredential=write_token:/etc/homelab-sentinel-oss/write-token
 PrivateNetwork=no
 RestrictAddressFamilies=
-RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
 StandardOutput=journal
