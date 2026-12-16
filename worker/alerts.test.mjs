@@ -89,3 +89,16 @@ test("alert policy: DNS group requires new observations from both hosts",()=>{
   assert.deepEqual(keys(step(unknown.state,dns(1003,1013,"healthy"),members)),
     [["group:dns","resolved"]]);
 });
+
+test("alert policy: unknown optional recovery checks cannot clear an active incident",()=>{
+  const good={storage_status:"ok",backup_status:"ok",timer_status:"ok",
+    monitor_status:"ok",freshness_status:"ok",integrity_status:"ok"};
+  const bad={...good,backup_status:"error",monitor_status:"unknown"};
+  const first=step({},view(1000,{recovery:bad}));
+  const opened=step(first.state,view(1001,{recovery:bad}));
+  assert.deepEqual(keys(opened),[["a:recovery","opened"]]);
+  const unknown=step(opened.state,view(1002,{recovery:{...good,monitor_status:"unknown"}}));
+  assert.deepEqual(keys(unknown),[]);
+  assert.equal(unknown.state["a:recovery"].active,true);
+  assert.deepEqual(keys(step(unknown.state,view(1003,{recovery:good}))),[["a:recovery","resolved"]]);
+});
