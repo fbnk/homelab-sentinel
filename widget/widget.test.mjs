@@ -12,7 +12,7 @@ function context(extra={},outlines=false){
     children:[],addText(value){const t={value};this.children.push(t);return t;},
     addStack(){const t=tree();this.children.push(t);return t;},
     addImage(image){const t={image};this.children.push(t);return t;},
-    addSpacer(){},setPadding(){},layoutHorizontally(){},layoutVertically(){},centerAlignContent(){}
+    addSpacer(length){this.children.push({spacer:true,length});},setPadding(){},layoutHorizontally(){},layoutVertically(){},centerAlignContent(){}
   });
   const noop=()=>{};
   const ctx=vm.createContext({
@@ -128,6 +128,6 @@ test("widget: service rows retain fixed columns and a trailing cell spacer",()=>
   const flatten=n=>[n,...(n.children||[]).flatMap(flatten)];
   const cells=flatten(w).filter(n=>n.size?.width===130&&n.size?.height===15);
   assert.equal(cells.length,6);
-  assert.ok(cells.every(n=>n.children[0].value==="●"));
+  assert.ok(cells.every(n=>n.children[0].value==="●"&&n.children.at(-1).spacer===true&&n.children.at(-1).length===undefined));
   assert.ok(texts(w).includes("http (check)"));
 });
