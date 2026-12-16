@@ -157,3 +157,5 @@ test("single-host API: no second host or DNS redundancy required",async()=>{
   const stale=await (await status(env,now+541)).json();
   assert.equal(stale.hosts["node-a"].state,"stale");
 });
+
+import "../widget/widget.test.mjs";
