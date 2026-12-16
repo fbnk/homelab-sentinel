@@ -300,33 +300,24 @@ def trusted_file(path):
 def upload_preflight(previous_host):
     if sys.platform != "linux" or os.geteuid() != 0:
         raise ValueError("Configuration requires Linux and root")
+    if Path("/proc/1/comm").read_text().strip() != "systemd":
+        raise ValueError("A running systemd system manager is required")
     for p in (SOURCE, SOURCE / "deploy", SOURCE / "deploy/systemd", SOURCE / "sentinel",
               APP, APP / "sentinel", ETC, UNITS):
         trusted_directory(p)
     for p in (Path(__file__), SOURCE / "deploy/systemd/upload.conf.example",
-              ETC / "agent.toml", UNITS / SERVICE, UNITS / TIMER):
+              ETC / "agent.toml"):
         trusted_file(p)
-    expected = sorted((SOURCE / "sentinel").glob("*.py"))
-    if {p.name for p in (APP / "sentinel").iterdir()} != {p.name for p in expected}:
-        raise ValueError("Installed package differs from reviewed source")
-    for p in expected:
-        installed = APP / "sentinel" / p.name
-        trusted_file(p)
-        trusted_file(installed)
-        if source_bytes(p) != source_bytes(installed):
-            raise ValueError("Installed package differs from reviewed source")
-    for name in (SERVICE, TIMER):
-        trusted_file(SOURCE / "deploy/systemd" / name)
-        if source_bytes(UNITS / name) != source_bytes(SOURCE / "deploy/systemd" / name):
-            raise ValueError("Installed unit differs from reviewed template")
-        if run(SYSTEMCTL, "show", "-p", "FragmentPath", "--value", name, capture=True).stdout.strip() != str(UNITS / name):
-            raise ValueError("Unexpected effective unit fragment")
-        if run(SYSTEMCTL, "show", "-p", "DropInPaths", "--value", name, capture=True).stdout.strip():
-            raise ValueError("Existing effective drop-in; refusing to change configuration")
-        if run(SYSTEMCTL, "show", "-p", "ActiveState", "--value", name, capture=True).stdout.strip() != "inactive":
-            raise ValueError("Stop collector and timer before configuration")
-    if run(SYSTEMCTL, "show", "-p", "UnitFileState", "--value", TIMER, capture=True).stdout.strip() != "disabled":
-        raise ValueError("Disable timer before configuration")
+    with_helper = any(os.path.lexists(UNITS / name)
+                      for name in (HELPER_SERVICE, HELPER_TIMER))
+    expected = reviewed_files(with_helper=with_helper, with_upload=False)
+    compare_reviewed(expected)
+    manifest = APP / MANIFEST_NAME
+    if os.path.lexists(manifest):
+        trusted_file(manifest)
+        if verified_inventory(source_bytes(manifest)) != expected:
+            raise ValueError("Installation manifest differs from reviewed local layout")
+    check_stopped_units(expected)
     for p in (ETC / "write-token", UNITS / (SERVICE + ".d")):
         absent(p)
     if source_bytes(ETC / "agent.toml") != config_bytes(previous_host):
@@ -803,6 +794,8 @@ def main():
                 managed[UNITS / (SERVICE + ".d") / "10-upload.conf"] = dropin
                 inventory = (manifest_path, original, manifest_bytes(managed))
             token = prompt_token()
+            # Recheck after the interactive prompt before changing shared configuration.
+            upload_preflight(previous)
             configure_upload(old, new, token, dropin, inventory=inventory)
             print("Upload configured. Collector and timer remain stopped; no network request performed.")
             return
