@@ -1,4 +1,4 @@
-# Installation and hardening (dev7 development preview)
+# Installation and hardening (0.1.0-alpha.1)
 
 Start with one Linux server. No Docker, second server, cloud account or notification service is required for the local-only collector. For remote status and widgets, use a separately configured HTTPS Worker. This directory contains reviewable templates and an explicit fresh local-only installer. Do not install over an existing Sentinel deployment.
 
