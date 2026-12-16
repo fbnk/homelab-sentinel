@@ -1,0 +1,12 @@
+# Local-only starting point. Change the name before installation.
+[agent]
+name = "example-host"
+
+[system]
+disk_path = "/"
+
+[transport]
+enabled = false
+# To opt in to remote upload, set enabled = true and configure:
+# url = "https://your-worker.example.invalid"
+# token_file = "/run/credentials/homelab-sentinel-oss.service/write_token"

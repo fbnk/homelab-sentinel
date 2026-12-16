@@ -1,0 +1,11 @@
+[Unit]
+Description=Homelab Sentinel OSS optional status helper timer
+
+[Timer]
+OnActiveSec=5s
+OnUnitInactiveSec=45s
+AccuracySec=5s
+Unit=homelab-sentinel-oss-helper.service
+
+[Install]
+WantedBy=timers.target

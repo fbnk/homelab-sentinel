@@ -1,0 +1,14 @@
+# Optional drop-in. Install only after configuring and testing remote transport.
+# /etc/systemd/system/homelab-sentinel-oss.service.d/10-upload.conf
+[Unit]
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+ExecStart=
+ExecStart=/usr/bin/python3 -B -m sentinel --config /etc/homelab-sentinel-oss/agent.toml --send
+LoadCredential=write_token:/etc/homelab-sentinel-oss/write-token
+PrivateNetwork=no
+RestrictAddressFamilies=
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+StandardOutput=journal

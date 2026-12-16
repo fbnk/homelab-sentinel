@@ -1,5 +1,7 @@
 import json
 import os
+import stat
+from types import SimpleNamespace
 import tempfile
 import unittest
 import urllib.error
@@ -8,7 +10,7 @@ from unittest.mock import Mock, patch
 
 from sentinel import __version__
 from sentinel.config import Config, Transport, load_config
-from sentinel.transport import read_token, send_snapshot
+from sentinel.transport import read_token, send_snapshot, managed_credential, SYSTEMD_DIRECTORY, SYSTEMD_TOKEN
 
 
 class TransportTests(unittest.TestCase):
@@ -70,3 +72,41 @@ class TransportTests(unittest.TestCase):
                 load_config(p)
         p.write_text('[agent]\nname="example"\n[transport]\nenabled=true\nurl="https://example.invalid"\ntoken_file="/run/token"\n')
         self.assertTrue(load_config(p).transport.enabled)
+
+    def test_ordinary_0440_is_still_rejected(self):
+        self.path.chmod(0o440)
+        with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": SYSTEMD_DIRECTORY}):
+            with self.assertRaises(ValueError):
+                read_token(self.path)
+
+    def test_managed_credential_requires_exact_context_and_acl(self):
+        info = SimpleNamespace(st_uid=0, st_gid=0, st_mode=stat.S_IFREG | 0o440)
+        parent = SimpleNamespace(st_uid=0, st_mode=stat.S_IFDIR | 0o750)
+        with patch("sentinel.transport.sys.platform", "linux"), \
+             patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": SYSTEMD_DIRECTORY}), \
+             patch("sentinel.transport.os.lstat", return_value=parent), \
+             patch("sentinel.transport.os.listxattr", create=True,
+                   return_value=["system.posix_acl_access"]) as acl:
+            self.assertTrue(managed_credential(SYSTEMD_TOKEN, info, 42))
+            acl.assert_called_once_with(42)
+            self.assertFalse(managed_credential("/tmp/write_token", info, 42))
+            for mode in (0o444, 0o460, 0o640):
+                info.st_mode = stat.S_IFREG | mode
+                self.assertFalse(managed_credential(SYSTEMD_TOKEN, info, 42))
+            info.st_mode = stat.S_IFREG | 0o440
+            info.st_uid = 123
+            self.assertFalse(managed_credential(SYSTEMD_TOKEN, info, 42))
+            info.st_uid = 0
+            info.st_gid = 123
+            self.assertFalse(managed_credential(SYSTEMD_TOKEN, info, 42))
+            info.st_gid = 0
+            parent.st_mode = stat.S_IFDIR | 0o770
+            self.assertFalse(managed_credential(SYSTEMD_TOKEN, info, 42))
+            parent.st_mode = stat.S_IFLNK | 0o750
+            self.assertFalse(managed_credential(SYSTEMD_TOKEN, info, 42))
+            parent.st_mode = stat.S_IFDIR | 0o750
+            acl.return_value = []
+            self.assertFalse(managed_credential(SYSTEMD_TOKEN, info, 42))
+            acl.return_value = ["system.posix_acl_access"]
+            with patch.dict(os.environ, {"CREDENTIALS_DIRECTORY": "/tmp"}):
+                self.assertFalse(managed_credential(SYSTEMD_TOKEN, info, 42))
