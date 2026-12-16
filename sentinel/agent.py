@@ -40,7 +40,7 @@ def collect(config, local_only=False):
     if config.dns_enabled:
         infrastructure["dns_local"] = None if local_only else checks.dns_local(config.dns_server, config.dns_name)
     if config.vip is not None:
-        infrastructure["vip_present"] = checks.vip_present(config.vip)
+        infrastructure["vip_present"] = None if local_only else checks.vip_present(config.vip)
     if config.nfs_mounts:
         infrastructure["nfs_mounted"] = checks.nfs_mounted(config.nfs_mounts)
     if config.tcp_host:
