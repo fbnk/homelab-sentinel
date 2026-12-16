@@ -6,6 +6,7 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+from sentinel import __version__
 from sentinel.config import Config, Transport, load_config
 from sentinel.transport import read_token, send_snapshot
 
@@ -39,6 +40,7 @@ class TransportTests(unittest.TestCase):
         request = opener.open.call_args.args[0]
         self.assertEqual(request.full_url, "https://example.invalid/v1/status/example")
         self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(request.get_header("User-agent"), f"Homelab-Sentinel/{__version__}")
         self.assertEqual(request.get_header("Authorization"), "Bearer " + "a"*64)
         self.assertEqual(json.loads(request.data), {"host":"example"})
 
