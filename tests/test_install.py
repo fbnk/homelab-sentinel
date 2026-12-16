@@ -371,3 +371,104 @@ class InstallTests(unittest.TestCase):
             (units / "service.d").mkdir()
             with self.assertRaises(ValueError):
                 installer.check_stopped_units(files, units=units, runner=runner)
+
+
+    def update_fixture(self, root):
+        app, etc, units, old = self.adoption_fixture(root)
+        raw = installer.manifest_bytes(old, app=app, units=units)
+        (app / installer.MANIFEST_NAME).write_bytes(raw)
+        (etc / "agent.toml").write_bytes(b"keep config")
+        (etc / "write-token").write_bytes(b"keep secret")
+        (etc / "write-token").chmod(0o600)
+        new = dict(old)
+        new[app / "sentinel/__init__.py"] = b"# new version"
+        new[units / installer.SERVICE] = b"# new service"
+        return app, etc, units, raw, old, new
+
+    def test_update_changes_only_managed_files_and_manifest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, etc, units, raw, old, new = self.update_fixture(Path(temp))
+            calls = []
+            with patch.object(installer, "trusted_directory"), patch.object(installer, "trusted_file"):
+                count = installer.update_installation(raw, old, new, app=app, units=units,
+                    runner=lambda *args: calls.append(args), check_units=lambda *args, **kw: None)
+            self.assertEqual(count, 2)
+            for path, data in new.items():
+                self.assertEqual(path.read_bytes(), data)
+            self.assertEqual((app / installer.MANIFEST_NAME).read_bytes(),
+                             installer.manifest_bytes(new, app=app, units=units))
+            self.assertEqual((etc / "agent.toml").read_bytes(), b"keep config")
+            self.assertEqual((etc / "write-token").read_bytes(), b"keep secret")
+            self.assertEqual((etc / "write-token").stat().st_mode & 0o777, 0o600)
+            self.assertEqual([x[:2] for x in calls],
+                             [(installer.ANALYZE, "verify"), (installer.SYSTEMCTL, "daemon-reload")])
+
+    def test_update_rolls_back_verify_reload_and_effective_unit_failures(self):
+        for failure in ("verify", "reload", "effective"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
+                app, etc, units, raw, old, new = self.update_fixture(Path(temp))
+                calls = []
+                checks = []
+                def runner(*args):
+                    calls.append(args)
+                    if failure == "verify" and len(calls) == 1:
+                        raise ValueError("verify failed")
+                    if failure == "reload" and len(calls) == 2:
+                        raise ValueError("reload failed")
+                def check(*args, **kwargs):
+                    checks.append(args)
+                    if failure == "effective" and len(checks) == 2:
+                        raise ValueError("effective units failed")
+                with patch.object(installer, "trusted_directory"), patch.object(installer, "trusted_file"):
+                    with self.assertRaisesRegex(ValueError, "failed"):
+                        installer.update_installation(raw, old, new, app=app, units=units,
+                                                      runner=runner, check_units=check)
+                for path, data in old.items():
+                    self.assertEqual(path.read_bytes(), data)
+                self.assertEqual((app / installer.MANIFEST_NAME).read_bytes(), raw)
+                self.assertEqual((etc / "agent.toml").read_bytes(), b"keep config")
+                self.assertEqual((etc / "write-token").read_bytes(), b"keep secret")
+                if failure != "verify":
+                    self.assertEqual(calls[-1], (installer.SYSTEMCTL, "daemon-reload"))
+
+    def test_update_refuses_modified_file_and_changed_layout(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, etc, units, raw, old, new = self.update_fixture(Path(temp))
+            path = app / "sentinel/__init__.py"
+            path.write_bytes(b"locally modified")
+            with patch.object(installer, "trusted_directory"), patch.object(installer, "trusted_file"):
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    installer.update_installation(raw, old, new, app=app, units=units)
+                self.assertEqual(path.read_bytes(), b"locally modified")
+                path.write_bytes(old[path])
+                new[app / "sentinel/extra.py"] = b"extra"
+                with self.assertRaisesRegex(ValueError, "layout changed"):
+                    installer.update_installation(raw, old, new, app=app, units=units)
+            self.assertEqual((app / installer.MANIFEST_NAME).read_bytes(), raw)
+
+    def test_update_noop_has_no_mutation_or_reload(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, etc, units, raw, old, new = self.update_fixture(Path(temp))
+            with patch.object(installer, "trusted_directory"), patch.object(installer, "trusted_file"):
+                count = installer.update_installation(raw, old, old, app=app, units=units,
+                    runner=lambda *args: self.fail("unexpected system call"),
+                    check_units=lambda *args, **kw: None)
+            self.assertEqual(count, 0)
+            self.assertEqual((app / installer.MANIFEST_NAME).read_bytes(), raw)
+
+    def test_update_refuses_changed_manifest_or_running_service(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, etc, units, raw, old, new = self.update_fixture(Path(temp))
+            manifest = app / installer.MANIFEST_NAME
+            manifest.write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "manifest changed"):
+                installer.update_installation(raw, old, new, app=app, units=units)
+            manifest.write_bytes(raw)
+            def reject(*args, **kwargs):
+                raise ValueError("Stop unit before proceeding")
+            with patch.object(installer, "trusted_directory"), patch.object(installer, "trusted_file"):
+                with self.assertRaisesRegex(ValueError, "Stop unit"):
+                    installer.update_installation(raw, old, new, app=app, units=units,
+                                                  check_units=reject)
+            for path, data in old.items():
+                self.assertEqual(path.read_bytes(), data)
