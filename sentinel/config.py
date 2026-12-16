@@ -114,6 +114,35 @@ def load_recovery(raw):
 
 
 @dataclass(frozen=True)
+class Transport:
+    enabled: bool = False
+    url: str | None = None
+    token_file: str | None = None
+
+
+def load_transport(raw):
+    enabled = raw.get("enabled", False)
+    url = raw.get("url")
+    token = raw.get("token_file")
+    if type(enabled) is not bool:
+        raise ValueError("transport.enabled must be boolean")
+    if url is not None:
+        if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 or c == "\\" for c in url):
+            raise ValueError("Invalid transport URL")
+        parts = urlsplit(url)
+        if (parts.scheme != "https" or not parts.hostname or parts.username is not None
+                or parts.password is not None or parts.query or parts.fragment
+                or parts.path not in ("", "/") or parts.port == 0):
+            raise ValueError("Transport URL must be an HTTPS origin without credentials or path")
+        url = url.rstrip("/")
+    if token is not None and not absolute_path(token):
+        raise ValueError("transport.token_file must be absolute")
+    if enabled and (url is None or token is None):
+        raise ValueError("Transport requires URL and token file")
+    return Transport(enabled, url, token)
+
+
+@dataclass(frozen=True)
 class Config:
     name: str
     cpu_sample_seconds: float = 1.0
@@ -140,6 +169,7 @@ class Config:
     cadvisor_instance: str | None = None
     dns_monitor: DNSMonitor = DNSMonitor()
     recovery: Recovery = Recovery()
+    transport: Transport = Transport()
 
 
 def load_config(path: Path) -> Config:
@@ -152,7 +182,8 @@ def load_config(path: Path) -> Config:
                 "sysstat": {"enabled", "directory"},
                 "containers": {"provider", "names", "helper_directory", "helper_owner_uid",
                                "helper_max_age_seconds", "cadvisor_job", "cadvisor_instance"},
-                "dns_monitor": set(vars(DNSMonitor())), "recovery": set(vars(Recovery()))}
+                "dns_monitor": set(vars(DNSMonitor())), "recovery": set(vars(Recovery())),
+                "transport": set(vars(Transport()))}
     for key, value in raw.items():
         if key not in sections or not isinstance(value, dict) or set(value) - sections[key]:
             raise ValueError(f"Invalid configuration section or key: {key}")
@@ -250,4 +281,5 @@ def load_config(path: Path) -> Config:
                   container_names=tuple(names), helper_directory=helper_dir, helper_owner_uid=owner,
                   helper_max_age_seconds=age, cadvisor_job=job, cadvisor_instance=instance,
                   dns_monitor=load_dns_monitor(raw.get("dns_monitor", {})),
-                  recovery=load_recovery(raw.get("recovery", {})))
+                  recovery=load_recovery(raw.get("recovery", {})),
+                  transport=load_transport(raw.get("transport", {})))

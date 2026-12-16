@@ -10,3 +10,13 @@ secrets/
 inventory.*/
 review/
 .DS_Store
+
+# Local deployment settings and credentials
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+.wrangler/
+node_modules/
+worker/wrangler.toml
+worker/wrangler.jsonc
