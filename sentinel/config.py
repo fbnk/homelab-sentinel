@@ -11,6 +11,109 @@ RAM_QUERY = '100 * (1 - node_memory_MemAvailable_bytes{job="node"} / node_memory
 
 
 @dataclass(frozen=True)
+class DNSMonitor:
+    enabled: bool = False
+    keepalived_service: str = "keepalived.service"
+    watchdog_service: str | None = None
+    watchdog_timer: str | None = None
+    owners: tuple[str, ...] = ()
+    sync_container: str | None = None
+    watchdog_max_age_seconds: int = 180
+    sync_warn_seconds: int = 600
+    sync_critical_seconds: int = 900
+
+
+@dataclass(frozen=True)
+class Recovery:
+    enabled: bool = False
+    source_host: str | None = None
+    state_directory: str | None = None
+    backup_service: str | None = None
+    backup_timer: str | None = None
+    monitor_service: str | None = None
+    monitor_timer: str | None = None
+    budget_bytes: int = 10737418240
+    backup_max_age_hours: int = 26
+    integrity_max_age_hours: int = 192
+
+
+def validate_section(raw, defaults, validators):
+    result = {}
+    for key, default in defaults.items():
+        value = raw.get(key, default)
+        if not validators[key](value):
+            raise ValueError("Invalid configuration value: " + key)
+        result[key] = value
+    return result
+
+
+def identifier(value):
+    return isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", value) is not None
+
+
+def service(value, suffix):
+    return (isinstance(value, str) and len(value) <= 128 and
+            re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.@:-]*\." + suffix, value) is not None)
+
+
+def bounded_int(value, minimum, maximum):
+    return type(value) is int and minimum <= value <= maximum
+
+
+def absolute_path(value):
+    return isinstance(value, str) and Path(value).is_absolute() and "\x00" not in value
+
+
+def load_dns_monitor(raw):
+    defaults = DNSMonitor()
+    validators = {
+        "enabled": lambda x: type(x) is bool,
+        "keepalived_service": lambda x: service(x, "service"),
+        "watchdog_service": lambda x: x is None or service(x, "service"),
+        "watchdog_timer": lambda x: x is None or service(x, "timer"),
+        "owners": lambda x: isinstance(x, (list, tuple)) and len(x) <= 64
+            and all(identifier(n) for n in x) and len(set(x)) == len(x),
+        "sync_container": lambda x: x is None or (isinstance(x, str) and
+            re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", x) is not None),
+        "watchdog_max_age_seconds": lambda x: bounded_int(x, 1, 3600),
+        "sync_warn_seconds": lambda x: bounded_int(x, 1, 86400),
+        "sync_critical_seconds": lambda x: bounded_int(x, 1, 86400),
+    }
+    values = validate_section(raw, vars(defaults), validators)
+    values["owners"] = tuple(values["owners"])
+    if bool(values["watchdog_service"]) != bool(values["watchdog_timer"]):
+        raise ValueError("Configure both watchdog units")
+    if values["watchdog_service"] and not values["owners"]:
+        raise ValueError("Configure watchdog owner identifiers")
+    if values["sync_warn_seconds"] >= values["sync_critical_seconds"]:
+        raise ValueError("Sync warning threshold must precede critical threshold")
+    return DNSMonitor(**values)
+
+
+def load_recovery(raw):
+    defaults = Recovery()
+    validators = {
+        "enabled": lambda x: type(x) is bool,
+        "source_host": lambda x: x is None or identifier(x),
+        "state_directory": lambda x: x is None or absolute_path(x),
+        "backup_service": lambda x: x is None or service(x, "service"),
+        "backup_timer": lambda x: x is None or service(x, "timer"),
+        "monitor_service": lambda x: x is None or service(x, "service"),
+        "monitor_timer": lambda x: x is None or service(x, "timer"),
+        "budget_bytes": lambda x: bounded_int(x, 1, 2**53 - 1),
+        "backup_max_age_hours": lambda x: bounded_int(x, 1, 8760),
+        "integrity_max_age_hours": lambda x: bounded_int(x, 1, 8760),
+    }
+    values = validate_section(raw, vars(defaults), validators)
+    if values["enabled"] and not all(values[k] for k in
+            ("source_host", "state_directory", "backup_service", "backup_timer")):
+        raise ValueError("Recovery requires source host, state directory and backup units")
+    if bool(values["monitor_service"]) != bool(values["monitor_timer"]):
+        raise ValueError("Configure both recovery monitor units")
+    return Recovery(**values)
+
+
+@dataclass(frozen=True)
 class Config:
     name: str
     cpu_sample_seconds: float = 1.0
@@ -35,6 +138,8 @@ class Config:
     helper_max_age_seconds: int = 120
     cadvisor_job: str = "cadvisor"
     cadvisor_instance: str | None = None
+    dns_monitor: DNSMonitor = DNSMonitor()
+    recovery: Recovery = Recovery()
 
 
 def load_config(path: Path) -> Config:
@@ -46,7 +151,8 @@ def load_config(path: Path) -> Config:
                 "prometheus": {"enabled", "url", "cpu_query", "ram_query"},
                 "sysstat": {"enabled", "directory"},
                 "containers": {"provider", "names", "helper_directory", "helper_owner_uid",
-                               "helper_max_age_seconds", "cadvisor_job", "cadvisor_instance"}}
+                               "helper_max_age_seconds", "cadvisor_job", "cadvisor_instance"},
+                "dns_monitor": set(vars(DNSMonitor())), "recovery": set(vars(Recovery()))}
     for key, value in raw.items():
         if key not in sections or not isinstance(value, dict) or set(value) - sections[key]:
             raise ValueError(f"Invalid configuration section or key: {key}")
@@ -142,4 +248,6 @@ def load_config(path: Path) -> Config:
                   prometheus_ram_query=ram_query, sysstat_enabled=sysstat_enabled,
                   sysstat_directory=directory, container_provider=provider,
                   container_names=tuple(names), helper_directory=helper_dir, helper_owner_uid=owner,
-                  helper_max_age_seconds=age, cadvisor_job=job, cadvisor_instance=instance)
+                  helper_max_age_seconds=age, cadvisor_job=job, cadvisor_instance=instance,
+                  dns_monitor=load_dns_monitor(raw.get("dns_monitor", {})),
+                  recovery=load_recovery(raw.get("recovery", {})))

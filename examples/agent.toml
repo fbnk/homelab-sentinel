@@ -35,3 +35,26 @@ names = []
 # helper_max_age_seconds = 120
 # cadvisor_job = "cadvisor"
 # cadvisor_instance = "example.invalid:8080"
+
+[dns_monitor]
+enabled = false
+keepalived_service = "keepalived.service"
+# watchdog_service = "example-dns.service"
+# watchdog_timer = "example-dns.timer"
+# owners = ["example-host", "example-peer"]
+# sync_container = "example-sync"
+watchdog_max_age_seconds = 180
+sync_warn_seconds = 600
+sync_critical_seconds = 900
+
+[recovery]
+enabled = false
+# source_host = "example-peer"
+# state_directory = "/var/lib/example-backup"
+# backup_service = "example-backup.service"
+# backup_timer = "example-backup.timer"
+# monitor_service = "example-alert.service"
+# monitor_timer = "example-alert.timer"
+budget_bytes = 10737418240
+backup_max_age_hours = 26
+integrity_max_age_hours = 192

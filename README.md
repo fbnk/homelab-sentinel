@@ -2,7 +2,7 @@
 
 Lightweight, privacy-first infrastructure monitoring for self-hosters.
 
-## Development preview: container providers (0.1.0.dev3)
+## Development preview: DNS and recovery monitoring (0.1.0.dev4)
 
 Python 3.11+ and the standard library only. This is a private development preview, not a production replacement.
 
@@ -33,6 +33,14 @@ The default is disabled. The collector does not run Docker commands or access it
 - The helper publishes a small atomic containers.json in a pre-created trusted directory (default /run/homelab-sentinel-oss). The directory and file must be owned by the configured UID (default 0), not group/world writable, and not symbolic links. Use a trusted parent directory and root-controlled config/code for privileged use. The reader checks host, exact container list, schema, file type, owner, size and freshness. --local-only can still read the local helper snapshot.
 - For an isolated manual test under an existing Docker-authorized account, create a private temporary directory and set helper_directory and helper_owner_uid to its path and the account UID in the test config. Then run python3 -m sentinel.helper --config PATH --write and the usual dry-run with that config. Do not run privileged code from an untrusted checkout. No systemd units or permissions are installed in this preview.
 
+### Optional DNS and recovery helper modules
+
+Both modules are disabled by default. Enable [dns_monitor] to observe Keepalived via systemd, optionally parse an existing watchdog journal (configure both units and expected owner identifiers), and optionally read a local AdGuard synchronization container's INFO "Sync done" log messages. The existing [dns] VIP and DNS checks remain independent. Cross-host VIP consistency and notification policy will be evaluated by the backend/client in a later version. The journal and log adapters intentionally support the existing message formats only; absent or incompatible observations are unknown.
+
+Enable [recovery] to observe an existing backup job. Set the source host, state directory, backup service and timer; optionally specify a monitor service and timer. The adapter expects small UTF-8 files named last-success, last-full-check, last-maintenance-success (timezone-aware ISO timestamps) and repository-bytes (nonnegative decimal bytes). It does not execute backups, check repository integrity itself, or perform restores. The state directory and files must be owned by root or the helper account, not group/world writable, and not symbolic links; the parent chain must be administrator-controlled. Freshness and integrity ages are configurable; storage warns at 80% of budget and exceeds budget at 100%.
+
+Both modules use the same helper_directory, helper_owner_uid and helper_max_age_seconds settings in [containers], even when the container provider is disabled or cAdvisor. Run the separate helper with --write; it publishes health.json atomically. The collector reads and validates that snapshot without journal or Docker access, including in --local-only mode. Stale or missing snapshots report unknown; sync and recovery ages are re-evaluated at collection time. Use a trusted parent directory and root-controlled config/code for future privileged deployment. Do not copy private state directories into the repository. No production service units or permissions are installed.
+
 ### Test
 
 ```sh
@@ -49,4 +57,4 @@ Founded and maintained by [fbnk](https://github.com/fbnk). Development is AI-ass
 
 ### Not implemented in this snapshot
 
-Production systemd helper isolation, DNS ownership and filter status, synchronization checks, recovery state, remote transport, notifications, widgets and service installation. The draft JSON contract is deliberately not yet compatible with the existing Worker or widgets. Do not deploy in place of an existing collector. Licensing and provenance review is pending; do not publish this preview.
+Production systemd helper isolation, cross-host redundancy evaluation, remote transport, notifications, widgets and service installation. The draft JSON contract is deliberately not yet compatible with the existing Worker or widgets. Do not deploy in place of an existing collector. Licensing and provenance review is pending; do not publish this preview.
