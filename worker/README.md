@@ -32,3 +32,9 @@ On Linux, optionally test a real local collector snapshot against the Worker:
     rm -rf "$work"
 
 The mock KV tests exercise authentication, input validation, status aggregation, stale observations and DNS evaluation. They do not prove actual Cloudflare deployment behavior or consistency.
+
+For an actual local HTTPS round trip (Node.js 22+, Python 3.11+, OpenSSL), run:
+
+    PYTHONPATH=. python3 tests/e2e_transport.py /path/to/snapshot.json
+
+Pass additional fresh snapshots from distinct hosts to exercise host isolation. The test starts a temporary loopback-only Node HTTPS bridge to the real Worker handler, uses generated test credentials and a temporary certificate, verifies TLS rejection and acceptance without disabling verification, checks authorization, storage and rejected uploads, then cleans up. Snapshots must be collected within the API's 300-second freshness window. The KV binding remains an in-memory simulation; no external service is contacted.
