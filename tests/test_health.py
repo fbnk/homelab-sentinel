@@ -74,7 +74,10 @@ class RecoveryTests(unittest.TestCase):
                             backup_service="test.service", backup_timer="test.timer", budget_bytes=100)
 
     def write(self, name, value):
-        (self.path / name).write_text(value)
+        # Fixture permissions must not depend on the caller's umask.
+        path = self.path / name
+        path.write_text(value)
+        path.chmod(0o600)
 
     @patch("sentinel.health.unit_status", return_value="ok")
     def test_recovery(self, unit):
@@ -87,6 +90,21 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(data["storage_status"], "warning")
         self.assertEqual(data["backup_status"], "ok")
         self.assertIsNone(data["last_maintenance_success"])
+
+    @patch("sentinel.health.unit_status", return_value="ok")
+    def test_recovery_under_group_writable_umask(self, unit):
+        original_umask = os.umask(0o002)
+        try:
+            self.write("last-success", date(NOW-3600))
+            self.write("repository-bytes", "50")
+        finally:
+            os.umask(original_umask)
+        self.assertEqual((self.path / "last-success").stat().st_mode & 0o777, 0o600)
+        data = health.recovery_observations(self.cfg, "test", NOW)
+        self.assertEqual(data["freshness_status"], "ok")
+        self.assertEqual(data["storage_status"], "ok")
+        (self.path / "last-success").chmod(0o664)
+        self.assertIsNone(health.recovery_observations(self.cfg, "test", NOW)["last_success"])
 
     def test_budget_boundaries(self):
         self.assertEqual([health.storage_status(n, 100) for n in (None, 79, 80, 100)],
