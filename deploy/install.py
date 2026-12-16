@@ -620,6 +620,116 @@ def update_installation(raw, old, new, *, app=APP, units=UNITS, runner=run,
     return len(changed)
 
 
+
+def uninstall_preflight(host):
+    if sys.platform != "linux" or os.geteuid() != 0:
+        raise ValueError("Uninstall requires Linux and root")
+    if Path("/proc/1/comm").read_text().strip() != "systemd":
+        raise ValueError("A running systemd system manager is required")
+    for p in (SOURCE, SOURCE / "deploy", APP, APP / "sentinel", ETC, UNITS):
+        trusted_directory(p)
+    trusted_file(Path(__file__))
+    manifest = APP / MANIFEST_NAME
+    trusted_file(manifest)
+    raw = source_bytes(manifest)
+    old = verified_inventory(raw)
+    check_stopped_units(old)
+    cfg = ETC / "agent.toml"
+    trusted_file(cfg)
+    config = tomllib.loads(source_bytes(cfg).decode("utf-8"))
+    if config.get("agent", {}).get("name") != host_name(host):
+        raise ValueError("Installed host identifier differs")
+    return raw, old
+
+
+def removal_plan(raw, old, *, app=APP, units=UNITS, runtime=Path("/run") / NAME):
+    """Only managed files, their empty directories and known helper snapshots."""
+    manifest = app / MANIFEST_NAME
+    trusted_file(manifest)
+    if source_bytes(manifest) != raw:
+        raise ValueError("Installation manifest changed")
+    if manifest_bytes(old, app=app, units=units) != raw:
+        # Managed manifests are written canonically by this installer.
+        raise ValueError("Installation manifest does not match verified inventory")
+    compare_reviewed(old, app=app)
+    if set(app.iterdir()) != {app / "sentinel", manifest}:
+        raise ValueError("Unexpected application directory entries")
+    dropin = units / (SERVICE + ".d") / "10-upload.conf"
+    directories = [app / "sentinel", app]
+    if dropin in old:
+        if set(dropin.parent.iterdir()) != {dropin}:
+            raise ValueError("Unexpected upload drop-in entries")
+        directories.insert(0, dropin.parent)
+    files = dict(old)
+    files[manifest] = raw
+    if os.path.lexists(runtime):
+        if units / HELPER_SERVICE not in old:
+            raise ValueError("Unexpected helper runtime directory")
+        trusted_directory(runtime)
+        for path in runtime.iterdir():
+            if path.name not in ("containers.json", "health.json"):
+                raise ValueError("Unexpected helper runtime entry")
+            trusted_file(path)
+            files[path] = source_bytes(path)
+        directories.insert(0, runtime)
+    for path in files:
+        trusted_file(path)
+        info = path.lstat()
+        if info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o644:
+            raise ValueError(f"Unexpected managed file permissions: {path}")
+    for path in directories:
+        trusted_directory(path)
+        info = path.lstat()
+        if info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o755:
+            raise ValueError(f"Unexpected managed directory permissions: {path}")
+    return files, directories
+
+
+def uninstall_installation(raw, old, *, app=APP, units=UNITS,
+                           runtime=Path("/run") / NAME, runner=run,
+                           check_units=check_stopped_units):
+    """Remove only verified files, never recursively delete user data."""
+    files, directories = removal_plan(raw, old, app=app, units=units, runtime=runtime)
+    check_units(old, units=units, runner=runner)
+    removed_files, removed_dirs = [], []
+    reload_attempted = False
+    try:
+        # Remove units and their drop-in before removing executable code.
+        for path in sorted(files, key=lambda p: (not p.is_relative_to(units), str(p))):
+            if source_bytes(path) != files[path]:
+                raise ValueError(f"File changed before removal: {path}")
+            path.unlink()
+            removed_files.append(path)
+        for path in directories:
+            path.rmdir()
+            removed_dirs.append(path)
+        reload_attempted = True
+        runner(SYSTEMCTL, "daemon-reload")
+        check_units({}, units=units, runner=runner)
+    except BaseException:
+        failures = []
+        for path in reversed(removed_dirs):
+            try:
+                path.mkdir(mode=0o755)
+                path.chmod(0o755)
+            except OSError:
+                failures.append(str(path))
+        for path in reversed(removed_files):
+            try:
+                write_new(path, files[path], [])
+            except OSError:
+                failures.append(str(path))
+        if reload_attempted:
+            try:
+                runner(SYSTEMCTL, "daemon-reload")
+            except Exception:
+                failures.append("systemd daemon-reload")
+        if failures:
+            print("Rollback incomplete; inspect: " + ", ".join(failures), file=sys.stderr)
+        raise
+    return len(files)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Homelab Sentinel OSS local-only installer")
     parser.add_argument("--host", required=True, help="Unique host identifier")
@@ -629,12 +739,28 @@ def main():
     mode.add_argument("--configure-upload", action="store_true", help="Prepare optional HTTPS upload without starting")
     mode.add_argument("--adopt", action="store_true", help="Record a matching existing stopped installation")
     mode.add_argument("--update", action="store_true", help="Update a stopped managed installation")
+    mode.add_argument("--uninstall-plan", action="store_true", help="Verify and list removal paths without changes")
+    mode.add_argument("--uninstall", action="store_true", help="Remove stopped managed installation, preserve user configuration")
     parser.add_argument("--with-helper", action="store_true", help="Include optional helper units in fresh installation or adoption")
     parser.add_argument("--with-upload", action="store_true", help="Explicitly adopt an existing upload drop-in")
     parser.add_argument("--origin", help="HTTPS Worker origin for upload configuration")
     parser.add_argument("--previous-host", help="Explicit old host identifier if renaming the fresh installation")
     args = parser.parse_args()
     try:
+        if args.uninstall or args.uninstall_plan:
+            if args.with_helper or args.with_upload or args.origin is not None or args.previous_host is not None:
+                raise ValueError("Uninstall uses the existing managed layout")
+            raw, old = uninstall_preflight(args.host)
+            files, directories = removal_plan(raw, old)
+            for path in [*files, *directories]:
+                print("REMOVE", path)
+            print("PRESERVE", ETC, "(configuration and credentials)")
+            if args.uninstall:
+                count = uninstall_installation(raw, old)
+                print(f"Uninstall complete: {count} files removed. Configuration and credentials preserved.")
+            else:
+                print("Removal plan only. No system changes performed.")
+            return
         if args.update:
             if args.with_helper or args.with_upload or args.origin is not None or args.previous_host is not None:
                 raise ValueError("Update preserves existing layout, host and transport settings")
