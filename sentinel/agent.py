@@ -1,7 +1,7 @@
 """Initial common collector; no network upload or privileged operations."""
 import time
 import subprocess
-from . import __version__, checks, providers, containers
+from . import __version__, checks, providers, containers, health
 
 
 def attempt(func, *args, default=None):
@@ -45,7 +45,12 @@ def collect(config, local_only=False):
         infrastructure["nfs_mounted"] = checks.nfs_mounted(config.nfs_mounts)
     if config.tcp_host:
         infrastructure["nas_reachable"] = None if local_only else checks.tcp_reachable(config.tcp_host, config.tcp_ports)
-    return {
+    recovery = None
+    if config.dns_monitor.enabled or config.recovery.enabled:
+        fields, health_targets, recovery = health.read_health_status(config)
+        infrastructure.update(fields)
+        targets.update(health_targets)
+    snapshot = {
         "schema_version": 1,
         "agent_version": __version__,
         "host": config.name,
@@ -63,3 +68,6 @@ def collect(config, local_only=False):
         "targets": targets,
         "infrastructure": infrastructure,
     }
+    if config.recovery.enabled:
+        snapshot["recovery"] = recovery
+    return snapshot

@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 from .config import load_config
 from .containers import docker_status, write_helper_status
+from .health import write_health_status
 
 
 def main():
@@ -16,11 +17,15 @@ def main():
         parser.error("The helper requires Linux")
     try:
         config = load_config(args.config)
-        if config.container_provider != "helper":
-            raise ValueError("Select the helper container provider")
-        states, target = docker_status(config.container_names)
-        write_helper_status(config, states, target)
-        print("Helper snapshot written")
+        if config.container_provider != "helper" and not (config.dns_monitor.enabled or config.recovery.enabled):
+            raise ValueError("No helper modules enabled")
+        if config.container_provider == "helper":
+            states, target = docker_status(config.container_names)
+            write_helper_status(config, states, target)
+            print("Container helper snapshot written")
+        if config.dns_monitor.enabled or config.recovery.enabled:
+            write_health_status(config)
+            print("Health helper snapshot written")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
