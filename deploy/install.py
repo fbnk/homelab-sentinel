@@ -405,6 +405,123 @@ def configure_upload(old, new, token, dropin, *, etc=ETC, units=UNITS, runner=ru
         raise
 
 
+
+def reviewed_files(*, with_helper, with_upload, source=SOURCE, app=APP, units=UNITS):
+    mapping = {app / "sentinel" / p.name: p for p in sorted((source / "sentinel").glob("*.py"))}
+    for name in unit_names(with_helper):
+        mapping[units / name] = source / "deploy/systemd" / name
+    if with_upload:
+        mapping[units / (SERVICE + ".d") / "10-upload.conf"] = source / "deploy/systemd/upload.conf.example"
+    result = {}
+    for dest, path in mapping.items():
+        trusted_directory(path.parent)
+        trusted_file(path)
+        result[dest] = source_bytes(path)
+    # Validate that the reviewed source includes the required core.
+    read_manifest(manifest_bytes(result, app=app, units=units), app=app, units=units)
+    return result
+
+
+def compare_reviewed(expected, *, app=APP):
+    for path, data in expected.items():
+        trusted_directory(path.parent)
+        trusted_file(path)
+        if source_bytes(path) != data:
+            raise ValueError(f"Installed file differs from reviewed source: {path}")
+    if set((app / "sentinel").iterdir()) != {p for p in expected if p.parent == app / "sentinel"}:
+        raise ValueError("Unexpected installed package entries")
+
+
+def check_stopped_units(files, *, units=UNITS, runner=run):
+    paths = runner(SYSTEMCTL, "show", "-p", "UnitPath", "--value", capture=True).stdout.split()
+    if not paths or str(units) not in paths or not all(Path(p).is_absolute() for p in paths):
+        raise ValueError("Could not establish systemd unit search paths")
+    for name in unit_names(True):
+        installed = units / name in files
+        dropin = units / (name + ".d") / "10-upload.conf"
+        allowed_dropin = dropin in files
+        suffix = name.rsplit(".", 1)[1]
+        parts = name.rsplit(".", 1)[0].split("-")
+        prefixes = [suffix + ".d", *("-".join(parts[:i]) + "-." + suffix + ".d"
+                                    for i in range(1, len(parts)))]
+        for raw in paths:
+            base = Path(raw)
+            if not (installed and base == units):
+                absent(base / name)
+            for prefix in prefixes:
+                absent(base / prefix)
+            folder = base / (name + ".d")
+            if allowed_dropin and base == units:
+                trusted_directory(folder)
+                if set(folder.iterdir()) != {dropin}:
+                    raise ValueError("Unexpected upload drop-in entries")
+            else:
+                absent(folder)
+            for pattern in ("*.wants", "*.requires", "*.upholds"):
+                for directory in base.glob(pattern):
+                    absent(directory / name)
+        def prop(key):
+            return runner(SYSTEMCTL, "show", "-p", key, "--value", name,
+                          capture=True, check=False).stdout.strip()
+        if not installed:
+            if prop("LoadState") != "not-found":
+                raise ValueError(f"Unexpected installed unit: {name}")
+            continue
+        if (prop("LoadState") != "loaded" or prop("FragmentPath") != str(units / name)
+                or prop("DropInPaths") != (str(dropin) if allowed_dropin else "")
+                or prop("NeedDaemonReload") != "no"):
+            raise ValueError(f"Unexpected effective unit configuration: {name}")
+        if prop("ActiveState") != "inactive":
+            raise ValueError(f"Stop unit before proceeding: {name}")
+        if prop("UnitFileState") != ("disabled" if suffix == "timer" else "static"):
+            raise ValueError(f"Unexpected enablement; disable timer before proceeding: {name}")
+
+
+def adoption_preflight(host, *, with_helper, with_upload):
+    if sys.platform != "linux" or os.geteuid() != 0:
+        raise ValueError("Adoption requires Linux and root")
+    if Path("/proc/1/comm").read_text().strip() != "systemd":
+        raise ValueError("A running systemd system manager is required")
+    for p in (SOURCE, SOURCE / "deploy", SOURCE / "deploy/systemd", SOURCE / "sentinel",
+              APP, APP / "sentinel", ETC, UNITS):
+        trusted_directory(p)
+    trusted_file(Path(__file__))
+    absent(APP / MANIFEST_NAME)
+    cfg = ETC / "agent.toml"
+    trusted_file(cfg)
+    config = tomllib.loads(source_bytes(cfg).decode("utf-8"))
+    if config.get("agent", {}).get("name") != host_name(host):
+        raise ValueError("Installed host identifier differs")
+    transport = config.get("transport", {})
+    if transport.get("enabled", False) is not with_upload:
+        raise ValueError("Explicit upload selection differs from installed configuration")
+    token = ETC / "write-token"
+    if with_upload:
+        trusted_file(token)
+        if stat.S_IMODE(token.lstat().st_mode) != 0o600 or token.lstat().st_gid != 0:
+            raise ValueError("Unexpected source credential permissions")
+        if transport.get("token_file") != f"/run/credentials/{SERVICE}/write_token":
+            raise ValueError("Unexpected installed credential path")
+    else:
+        absent(token)
+    expected = reviewed_files(with_helper=with_helper, with_upload=with_upload)
+    compare_reviewed(expected)
+    check_stopped_units(expected)
+    return expected
+
+
+def adopt(expected, *, app=APP, units=UNITS):
+    # Recheck content immediately before creating only the new manifest.
+    compare_reviewed(expected, app=app)
+    created = []
+    try:
+        write_new(app / MANIFEST_NAME, manifest_bytes(expected, app=app, units=units), created)
+    except BaseException:
+        for path in created:
+            path.unlink()
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description="Homelab Sentinel OSS local-only installer")
     parser.add_argument("--host", required=True, help="Unique host identifier")
@@ -412,11 +529,23 @@ def main():
     mode.add_argument("--plan", action="store_true", help="Print installation plan only")
     mode.add_argument("--install", action="store_true", help="Create fresh local-only installation")
     mode.add_argument("--configure-upload", action="store_true", help="Prepare optional HTTPS upload without starting")
-    parser.add_argument("--with-helper", action="store_true", help="Include optional inactive helper units in fresh installation")
+    mode.add_argument("--adopt", action="store_true", help="Record a matching existing stopped installation")
+    parser.add_argument("--with-helper", action="store_true", help="Include optional helper units in fresh installation or adoption")
+    parser.add_argument("--with-upload", action="store_true", help="Explicitly adopt an existing upload drop-in")
     parser.add_argument("--origin", help="HTTPS Worker origin for upload configuration")
     parser.add_argument("--previous-host", help="Explicit old host identifier if renaming the fresh installation")
     args = parser.parse_args()
     try:
+        if args.adopt:
+            if args.origin is not None or args.previous_host is not None:
+                raise ValueError("Adoption does not change host or origin")
+            expected = adoption_preflight(args.host, with_helper=args.with_helper,
+                                          with_upload=args.with_upload)
+            adopt(expected)
+            print("Adopted matching installation. Configuration and credentials unchanged.")
+            return
+        if args.with_upload:
+            raise ValueError("--with-upload requires --adopt")
         if args.configure_upload:
             if args.with_helper:
                 raise ValueError("--with-helper is only for fresh installation or plan")
