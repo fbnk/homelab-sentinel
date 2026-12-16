@@ -1,4 +1,4 @@
-# Status API development preview
+# Status API (0.1.0-alpha.1)
 
 The Worker uses standard Web APIs and the STATUS_KV binding. No runtime npm package is required. Tests run on Node.js 22+ with in-memory KV, not the Cloudflare runtime.
 
@@ -11,6 +11,8 @@ The Worker uses standard Web APIs and the STATUS_KV binding. No runtime npm pack
 5. On each test agent, create a private configuration outside the checkout and store its unique write token in an owner-only file. Use --dry-run before explicitly selecting --send. The default example never sends.
 
 ## Contract
+
+Wire schema remains v1. The Worker accepts historical development agent version labels, stable numeric releases and numbered alpha/beta/rc prereleases. When upgrading from a development preview, update the Worker before starting the alpha agent; older Worker code rejects the new version label.
 
 POST /v1/status/{host}: JSON snapshot schema v1, authenticated using that host's write token. Returns 204 on success, 401 for invalid authorization, 400 for invalid snapshot/time, 409 for non-newer snapshots visible in KV, 413 for oversized body, 415 for incorrect media type and 503 for backend failure.
 
@@ -39,7 +41,7 @@ For an actual local HTTPS round trip (Node.js 22+, Python 3.11+, OpenSSL), run:
 
 Pass additional fresh snapshots from distinct hosts to exercise host isolation. The test starts a temporary loopback-only Node HTTPS bridge to the real Worker handler, uses generated test credentials and a temporary certificate, verifies TLS rejection and acceptance without disabling verification, checks authorization, storage and rejected uploads, then cleans up. Snapshots must be collected within the API's 300-second freshness window. The KV binding remains an in-memory simulation; no external service is contacted.
 
-## Optional scheduled notification preview (dev6)
+## Optional scheduled notifications
 
 The status-only entrypoint remains unchanged. The separate notifications-entry.mjs entrypoint adds a scheduled handler and a singleton SQLite-backed AlertCoordinator Durable Object. Use wrangler.notifications.example.toml as a separate template for a reviewed test deployment; never overwrite existing production resources. Durable Object storage and invocations may incur charges. See the official [storage documentation](https://developers.cloudflare.com/durable-objects/best-practices/access-durable-objects-storage/) and [Cron Triggers documentation](https://developers.cloudflare.com/workers/configuration/cron-triggers/).
 
