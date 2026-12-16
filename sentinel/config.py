@@ -28,6 +28,13 @@ class Config:
     prometheus_ram_query: str = RAM_QUERY
     sysstat_enabled: bool = False
     sysstat_directory: str = "/var/log/sysstat"
+    container_provider: str = "disabled"
+    container_names: tuple[str, ...] = ()
+    helper_directory: str = "/run/homelab-sentinel-oss"
+    helper_owner_uid: int = 0
+    helper_max_age_seconds: int = 120
+    cadvisor_job: str = "cadvisor"
+    cadvisor_instance: str | None = None
 
 
 def load_config(path: Path) -> Config:
@@ -37,7 +44,9 @@ def load_config(path: Path) -> Config:
                 "dns": {"enabled", "server", "name", "vip"},
                 "storage": {"nfs_mounts", "tcp_host", "tcp_ports"},
                 "prometheus": {"enabled", "url", "cpu_query", "ram_query"},
-                "sysstat": {"enabled", "directory"}}
+                "sysstat": {"enabled", "directory"},
+                "containers": {"provider", "names", "helper_directory", "helper_owner_uid",
+                               "helper_max_age_seconds", "cadvisor_job", "cadvisor_instance"}}
     for key, value in raw.items():
         if key not in sections or not isinstance(value, dict) or set(value) - sections[key]:
             raise ValueError(f"Invalid configuration section or key: {key}")
@@ -98,5 +107,39 @@ def load_config(path: Path) -> Config:
     directory = h.get("directory", "/var/log/sysstat")
     if not isinstance(directory, str) or not Path(directory).is_absolute():
         raise ValueError("sysstat.directory must be absolute")
-    return Config(name, float(seconds), disk, enabled, server, domain, vip, tuple(mounts), host, tuple(ports),
-                  prometheus_enabled, url.rstrip("/"), cpu_query, ram_query, sysstat_enabled, directory)
+    c = raw.get("containers", {})
+    provider = c.get("provider", "disabled")
+    if provider not in ("disabled", "helper", "cadvisor"):
+        raise ValueError("Invalid container provider")
+    names = c.get("names", [])
+    if (not isinstance(names, list) or len(names) > 256
+            or not all(isinstance(n, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", n) for n in names)
+            or len(set(names)) != len(names)):
+        raise ValueError("Container names must be unique valid Docker names (maximum 256)")
+    if provider != "disabled" and not names:
+        raise ValueError("Configure container names for an enabled provider")
+    if provider == "cadvisor" and not prometheus_enabled:
+        raise ValueError("cAdvisor requires the Prometheus provider")
+    helper_dir = c.get("helper_directory", "/run/homelab-sentinel-oss")
+    if not isinstance(helper_dir, str) or not Path(helper_dir).is_absolute() or "\x00" in helper_dir:
+        raise ValueError("containers.helper_directory must be absolute")
+    owner = c.get("helper_owner_uid", 0)
+    age = c.get("helper_max_age_seconds", 120)
+    if type(owner) is not int or not 0 <= owner < 4294967295:
+        raise ValueError("Invalid helper owner UID")
+    if type(age) is not int or not 1 <= age <= 3600:
+        raise ValueError("Invalid helper maximum age")
+    job = c.get("cadvisor_job", "cadvisor")
+    instance = c.get("cadvisor_instance")
+    if not isinstance(job, str) or not job or len(job) > 128:
+        raise ValueError("Invalid cAdvisor job")
+    if instance is not None and (not isinstance(instance, str) or not instance or len(instance) > 256):
+        raise ValueError("Invalid cAdvisor instance")
+    return Config(name=name, cpu_sample_seconds=float(seconds), disk_path=disk, dns_enabled=enabled,
+                  dns_server=server, dns_name=domain, vip=vip, nfs_mounts=tuple(mounts),
+                  tcp_host=host, tcp_ports=tuple(ports), prometheus_enabled=prometheus_enabled,
+                  prometheus_url=url.rstrip("/"), prometheus_cpu_query=cpu_query,
+                  prometheus_ram_query=ram_query, sysstat_enabled=sysstat_enabled,
+                  sysstat_directory=directory, container_provider=provider,
+                  container_names=tuple(names), helper_directory=helper_dir, helper_owner_uid=owner,
+                  helper_max_age_seconds=age, cadvisor_job=job, cadvisor_instance=instance)

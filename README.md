@@ -2,7 +2,7 @@
 
 Lightweight, privacy-first infrastructure monitoring for self-hosters.
 
-## Development preview: metric providers (0.1.0.dev2)
+## Development preview: container providers (0.1.0.dev3)
 
 Python 3.11+ and the standard library only. This is a private development preview, not a production replacement.
 
@@ -23,6 +23,16 @@ The example performs no network probes. No status is uploaded, no system service
 - CPU history prefers Prometheus and falls back to Sysstat if no usable points exist. RAM history is optional and sourced from Prometheus only. The history covers 24 hours on a 30-minute grid (49 points when available). Missing points are null; unavailable history is an empty array. Sysstat averages observed samples within each bucket; Prometheus uses range-query evaluations, so histories are not identical measurement methods.
 - --local-only disables Prometheus and DNS/TCP network probes even when configured. Local Sysstat, VIP and mount checks remain available.
 
+### Optional container providers
+
+Set [containers] provider to "cadvisor" or "helper", and list expected Docker names.
+The default is disabled. The collector does not run Docker commands or access its socket.
+
+- cAdvisor uses a single fresh Prometheus up target selected by job and optional instance, and container_last_seen metrics. It reports unknown when the target or data cannot be identified; if at least one expected name is observed, absent names are false. Customize the job and instance to match a single host. The last-seen threshold is 120 seconds. --local-only skips cAdvisor.
+- The separate Linux helper runs a fixed read-only Docker container listing using the local Unix socket. Successful listing distinguishes missing/stopped from running; an unsuccessful listing does not mark containers down. Docker socket access is root-equivalent: do not grant it to the collector or treat the helper as a security boundary on its own.
+- The helper publishes a small atomic containers.json in a pre-created trusted directory (default /run/homelab-sentinel-oss). The directory and file must be owned by the configured UID (default 0), not group/world writable, and not symbolic links. Use a trusted parent directory and root-controlled config/code for privileged use. The reader checks host, exact container list, schema, file type, owner, size and freshness. --local-only can still read the local helper snapshot.
+- For an isolated manual test under an existing Docker-authorized account, create a private temporary directory and set helper_directory and helper_owner_uid to its path and the account UID in the test config. Then run python3 -m sentinel.helper --config PATH --write and the usual dry-run with that config. Do not run privileged code from an untrusted checkout. No systemd units or permissions are installed in this preview.
+
 ### Test
 
 ```sh
@@ -39,4 +49,4 @@ Founded and maintained by [fbnk](https://github.com/fbnk). Development is AI-ass
 
 ### Not implemented in this snapshot
 
-Docker checks, privileged helper, DNS ownership and filter status, synchronization checks, recovery state, remote transport, notifications, widgets and service installation. The draft JSON contract is deliberately not yet compatible with the existing Worker or widgets. Do not deploy in place of an existing collector. Licensing and provenance review is pending; do not publish this preview.
+Production systemd helper isolation, DNS ownership and filter status, synchronization checks, recovery state, remote transport, notifications, widgets and service installation. The draft JSON contract is deliberately not yet compatible with the existing Worker or widgets. Do not deploy in place of an existing collector. Licensing and provenance review is pending; do not publish this preview.
