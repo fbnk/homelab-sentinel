@@ -32,7 +32,7 @@ SOFTWARE.
 */
 
 const KEY = "homelab-sentinel-oss.widget.v1";
-const VERSION = "dev6";
+const VERSION = "0.1.0-alpha.1";
 const C = {bg:"#101521",panel:"#181F2B",line:"#283343",text:"#EEF2F8",
   muted:"#98A5B9",good:"#78DB8A",bad:"#FF727D",warn:"#FFB000",unknown:"#8993A3",
   cpu:"#72A5FF",ram:"#AA91FF"};
@@ -471,7 +471,7 @@ async function fetchModel(prefs){
   const r=new Request(prefs.origin+"/v1/status");
   r.method="GET";r.timeoutInterval=10;r.allowInsecureRequest=false;r.onRedirect=()=>null;
   r.headers={Authorization:"Bearer "+prefs.token,"Accept":"application/json",
-    "User-Agent":"Homelab-Sentinel-Scriptable/dev6","Cache-Control":"no-cache"};
+    "User-Agent":"Homelab-Sentinel-Scriptable/"+VERSION,"Cache-Control":"no-cache"};
   const raw=await r.loadString();
   if(r.response?.statusCode!==200||typeof raw!=="string"||raw.length>2300000)
     throw Error("API unavailable");
