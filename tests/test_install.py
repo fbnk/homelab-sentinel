@@ -7,6 +7,8 @@ from pathlib import Path
 import tempfile
 import tomllib
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("oss_installer", ROOT / "deploy/install.py")
@@ -287,3 +289,85 @@ class InstallTests(unittest.TestCase):
                 else:
                     installer.configure_upload(*params, **args)
                     self.assertEqual(manifest.read_bytes(), b"new")
+
+
+    def adoption_fixture(self, root):
+        app, etc, units, files = self.fixture(root)
+        app.mkdir()
+        (app / "sentinel").mkdir()
+        etc.mkdir()
+        files.pop(etc / "agent.toml")
+        for path, data in files.items():
+            path.write_bytes(data)
+        return app, etc, units, files
+
+    def test_adopt_records_only_reviewed_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, etc, units, files = self.adoption_fixture(Path(temp))
+            cfg = etc / "agent.toml"
+            token = etc / "write-token"
+            cfg.write_bytes(b"custom config")
+            token.write_bytes(b"keep secret")
+            token.chmod(0o600)
+            with patch.object(installer, "trusted_directory"), patch.object(installer, "trusted_file"):
+                installer.adopt(files, app=app, units=units)
+                with self.assertRaises(FileExistsError):
+                    installer.adopt(files, app=app, units=units)
+            manifest = app / installer.MANIFEST_NAME
+            self.assertEqual(manifest.read_bytes(),
+                             installer.manifest_bytes(files, app=app, units=units))
+            self.assertEqual(cfg.read_bytes(), b"custom config")
+            self.assertEqual(token.read_bytes(), b"keep secret")
+            self.assertEqual(token.stat().st_mode & 0o777, 0o600)
+
+    def test_adopt_refuses_modified_or_extra_module(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, etc, units, files = self.adoption_fixture(Path(temp))
+            path = app / "sentinel/__init__.py"
+            with patch.object(installer, "trusted_directory"), patch.object(installer, "trusted_file"):
+                path.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    installer.adopt(files, app=app, units=units)
+                path.write_bytes(files[path])
+                (path.parent / "unexpected.py").write_bytes(b"extra")
+                with self.assertRaisesRegex(ValueError, "Unexpected"):
+                    installer.adopt(files, app=app, units=units)
+            self.assertFalse((app / installer.MANIFEST_NAME).exists())
+
+    def test_adopt_refuses_symlinked_managed_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, etc, units, files = self.adoption_fixture(Path(temp))
+            path = app / "sentinel/__init__.py"
+            original = etc / "original.py"
+            original.write_bytes(files[path])
+            path.unlink()
+            path.symlink_to(original)
+            with patch.object(installer, "trusted_directory"), patch.object(installer, "trusted_file"):
+                with self.assertRaises(ValueError):
+                    installer.adopt(files, app=app, units=units)
+            self.assertFalse((app / installer.MANIFEST_NAME).exists())
+
+    def test_stopped_unit_checks_refuse_active_enabled_or_altered_units(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, etc, units, files = self.adoption_fixture(Path(temp))
+            override = {}
+            def runner(*args, **kwargs):
+                key = args[3]
+                if key == "UnitPath":
+                    return SimpleNamespace(stdout=str(units))
+                name = args[-1]
+                props = {"LoadState": "loaded" if units / name in files else "not-found",
+                         "FragmentPath": str(units / name), "DropInPaths": "",
+                         "NeedDaemonReload": "no", "ActiveState": "inactive",
+                         "UnitFileState": "disabled" if name.endswith(".timer") else "static"}
+                return SimpleNamespace(stdout=override.get((name, key), props[key]))
+            installer.check_stopped_units(files, units=units, runner=runner)
+            for key, value in (("ActiveState", "active"), ("UnitFileState", "enabled"),
+                               ("NeedDaemonReload", "yes"), ("DropInPaths", "/tmp/extra.conf")):
+                override[(installer.TIMER, key)] = value
+                with self.subTest(key=key), self.assertRaises(ValueError):
+                    installer.check_stopped_units(files, units=units, runner=runner)
+                override.clear()
+            (units / "service.d").mkdir()
+            with self.assertRaises(ValueError):
+                installer.check_stopped_units(files, units=units, runner=runner)
