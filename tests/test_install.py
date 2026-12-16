@@ -1,5 +1,7 @@
 """Offline installer tests. Never writes to system paths or runs systemctl."""
 import importlib.util
+import hashlib
+import json
 import os
 from pathlib import Path
 import tempfile
@@ -198,3 +200,90 @@ class InstallTests(unittest.TestCase):
                                            etc=etc, units=units, runner=runner)
             self.assertEqual(existing.read_bytes(), b"existing")
             self.assertEqual(cfg.read_bytes(), old)
+
+
+    def test_manifest_tracks_only_managed_files(self):
+        plan = installer.plan("test-host")
+        raw = plan[installer.APP / installer.MANIFEST_NAME]
+        inventory = installer.read_manifest(raw)
+        self.assertEqual(set(inventory), set(plan) - {
+            installer.ETC / "agent.toml", installer.APP / installer.MANIFEST_NAME})
+        for path, digest in inventory.items():
+            self.assertEqual(digest, hashlib.sha256(plan[path]).hexdigest())
+        self.assertNotIn(b"test-host", raw)
+        self.assertNotIn(b"write-token", raw)
+
+    def test_optional_helper_plan_is_explicit(self):
+        normal = installer.plan("test-host")
+        helper = installer.plan("test-host", with_helper=True)
+        self.assertEqual(set(helper) - set(normal), {
+            installer.UNITS / installer.HELPER_SERVICE,
+            installer.UNITS / installer.HELPER_TIMER})
+        self.assertIn(installer.UNITS / installer.HELPER_SERVICE,
+                      installer.read_manifest(helper[installer.APP / installer.MANIFEST_NAME]))
+        self.assertEqual(normal[installer.ETC / "agent.toml"],
+                         helper[installer.ETC / "agent.toml"])
+
+    def test_manifest_rejects_unmanaged_paths_and_invalid_hashes(self):
+        plan = installer.plan("test-host")
+        manifest = plan[installer.APP / installer.MANIFEST_NAME]
+        for key in ("app/../agent.toml", "units/other.service",
+                    "units//etc/shadow", "app/sentinel/../config.py",
+                    "etc/write-token", "app/sentinel/./config.py"):
+            data = json.loads(manifest)
+            data["files"][key] = "a"*64
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                installer.read_manifest(json.dumps(data))
+        data = json.loads(manifest)
+        data["files"]["units/" + installer.SERVICE] = "bad"
+        with self.assertRaises(ValueError):
+            installer.read_manifest(json.dumps(data))
+        with self.assertRaises(ValueError):
+            installer.read_manifest(b'{"schema_version":1,"schema_version":1,"files":{}}')
+
+    def test_manifest_rejects_incomplete_helper(self):
+        plan = installer.plan("test-host", with_helper=True)
+        data = json.loads(plan[installer.APP / installer.MANIFEST_NAME])
+        del data["files"]["units/" + installer.HELPER_TIMER]
+        with self.assertRaises(ValueError):
+            installer.read_manifest(json.dumps(data))
+
+    def test_install_verifies_optional_helper_units(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, etc, units, files = self.fixture(Path(temp))
+            for name in (installer.HELPER_SERVICE, installer.HELPER_TIMER):
+                files[units / name] = b"# helper"
+            calls = []
+            installer.install(files, app=app, etc=etc, units=units,
+                              runner=lambda *args: calls.append(args))
+            self.assertEqual(calls, [
+                (installer.ANALYZE, "verify", *(str(units / name) for name in installer.unit_names(True))),
+                (installer.SYSTEMCTL, "daemon-reload")])
+
+    def test_upload_inventory_updated_and_rolled_back(self):
+        for fail in (False, True):
+            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                etc, units = root / "etc", root / "units"
+                etc.mkdir(); units.mkdir()
+                old = installer.config_bytes("old-host")
+                cfg = etc / "agent.toml"
+                cfg.write_bytes(old)
+                manifest = root / "install-manifest.json"
+                manifest.write_bytes(b"old")
+                def runner(*args):
+                    if fail:
+                        raise ValueError("verify failed")
+                args = dict(etc=etc, units=units, runner=runner,
+                            inventory=(manifest, b"old", b"new"))
+                params = (old, installer.upload_config("node-a", "https://example.invalid"),
+                          installer.token_bytes("a"*64), b"# dropin")
+                if fail:
+                    with self.assertRaisesRegex(ValueError, "verify failed"):
+                        installer.configure_upload(*params, **args)
+                    self.assertEqual(manifest.read_bytes(), b"old")
+                    self.assertEqual(cfg.read_bytes(), old)
+                    self.assertFalse((etc / "write-token").exists())
+                else:
+                    installer.configure_upload(*params, **args)
+                    self.assertEqual(manifest.read_bytes(), b"new")
