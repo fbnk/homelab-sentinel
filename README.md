@@ -1,8 +1,10 @@
 # Homelab Sentinel
 
-Lightweight, privacy-first infrastructure monitoring for self-hosters.
+Your homelab. At a glance.
 
-## Development preview: status API (0.1.0.dev5)
+Lightweight, privacy-first infrastructure monitoring for self-hosters. Start with one Linux server and grow with your homelab. Optional external heartbeat monitoring, Pushover notifications and read-only iOS widgets use your own Cloudflare account. No second local server or inbound port forwarding is required for the default setup. Remote monitoring sends selected metrics and check results to Cloudflare; notification messages include host identifiers and incident categories.
+
+## Development preview: notifications and widgets (0.1.0.dev6)
 
 Python 3.11+ and the standard library only for the agent; Node.js 22+ for Worker tests. This is a private development preview, not a production replacement.
 
@@ -35,7 +37,7 @@ The default is disabled. The collector does not run Docker commands or access it
 
 ### Optional DNS and recovery helper modules
 
-Both modules are disabled by default. Enable [dns_monitor] to observe Keepalived via systemd, optionally parse an existing watchdog journal (configure both units and expected owner identifiers), and optionally read a local AdGuard synchronization container's INFO "Sync done" log messages. The existing [dns] VIP and DNS checks remain independent. The optional status API evaluates cross-host VIP consistency; notification policy is deferred. The journal and log adapters intentionally support the existing message formats only; absent or incompatible observations are unknown.
+Both modules are disabled by default. Enable [dns_monitor] to observe Keepalived via systemd, optionally parse an existing watchdog journal (configure both units and expected owner identifiers), and optionally read a local AdGuard synchronization container's INFO "Sync done" log messages. The existing [dns] VIP and DNS checks remain independent. The optional status API evaluates cross-host VIP consistency; scheduled notifications can report group degradation. The journal and log adapters intentionally support the existing message formats only; absent or incompatible observations are unknown.
 
 Enable [recovery] to observe an existing backup job. Set the source host, state directory, backup service and timer; optionally specify a monitor service and timer. The adapter expects small UTF-8 files named last-success, last-full-check, last-maintenance-success (timezone-aware ISO timestamps) and repository-bytes (nonnegative decimal bytes). It does not execute backups, check repository integrity itself, or perform restores. The state directory and files must be owned by root or the helper account, not group/world writable, and not symbolic links; the parent chain must be administrator-controlled. Freshness and integrity ages are configurable; storage warns at 80% of budget and exceeds budget at 100%.
 
@@ -49,7 +51,13 @@ Configure a separate preview Worker and separate KV namespace using worker/wrang
 
 Agent transport is disabled by default; set [transport] enabled, url (HTTPS origin only), token_file (absolute path to a regular owner-only file). Explicit --send is required and mutually exclusive with --dry-run; --local-only never uploads. Redirects and automatic proxies are disabled. The API accepts a maximum 64 KiB, checks schema and host identity, rejects timestamps more than 300 seconds old or 30 seconds in the future, and reports heartbeats stale after 540 seconds. DNS redundancy requires fresh observations, working DNS and Keepalived on each group member, and exactly one VIP owner. This is observation-based, not a distributed consensus protocol.
 
-KV is eventually consistent and may return older observations or miss a recent write. The ordering check is best effort, not atomic replay protection. Use one writer per host and avoid overlapping sends; strong ordering or immediate alert transitions would need a stronger coordination mechanism. Notifications are not implemented yet.
+KV is eventually consistent and may return older observations or miss a recent write. The ordering check is best effort, not atomic replay protection. Use one writer per host and avoid overlapping sends; strong ordering or immediate alert transitions would need a stronger coordination mechanism. An optional scheduled coordinator persists incident transitions in a separate SQLite-backed Durable Object; this does not change KV consistency.
+
+### Optional notifications and iOS widget
+
+One host is sufficient. Set DNS_HOSTS to '[]' unless redundant DNS is configured. The status-only Worker remains the default. For optional scheduled Pushover alerts, use the separate notification entrypoint and disabled-by-default configuration described in [Worker setup](worker/README.md). Publish a fresh heartbeat before enabling alerts. A previously observed heartbeat older than 540 seconds can trigger an alert; never-seen hosts remain silent. Other incident categories require two distinct newer observations. Unknown observations cannot clear incidents. Notification attempts are not automatically retried, so delivery is not guaranteed. Do not rely on this preview as the only source of critical alerts.
+
+The [Scriptable widget](widget/README.md) provides Small, Medium and Large layouts, standalone single- and dual-host demos, and a read-only HTTPS connection configured through an in-app dialog. The dedicated read token is stored in Scriptable Keychain. Host labels use locally embedded outlines derived from Orbitron Bold, with the original SIL OFL 1.1 notice included. No runtime font requests.
 
 ### Test
 
@@ -68,4 +76,4 @@ Founded and maintained by [fbnk](https://github.com/fbnk). Development is AI-ass
 
 ### Not implemented in this snapshot
 
-Production systemd helper isolation, live Cloudflare deployment validation, notifications, widgets and service installation. The draft JSON contract is deliberately not yet compatible with the existing Worker or widgets. Do not deploy in place of an existing collector. Licensing and provenance review is pending; do not publish this preview.
+Production systemd helper isolation, service installation, complete state migration tooling and final release/security review. The development preview has been exercised against isolated Cloudflare resources and iOS previews with synthetic data; long-duration notification deduplication, runtime restart persistence, multi-host live widget rendering and actual home-screen refresh remain to be verified. Recovery monitoring cannot yet distinguish disabled optional checks from missing observations; an active incident may remain open until all recovery fields report OK. Do not deploy in place of an existing collector. Application licensing and full provenance review remain pending; do not publish this preview.
