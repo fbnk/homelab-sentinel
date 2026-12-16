@@ -134,3 +134,28 @@ test("real Python collector wire contract", {skip:!process.env.SENTINEL_FIXTURE}
   const result=await (await status(env,data.generated_at)).json();
   assert.deepEqual(result.hosts[data.host].data,data);
 });
+
+// Run the pure incident policy suite in the existing Worker CI entrypoint.
+import "./alerts.test.mjs";
+
+import "./pushover.test.mjs";
+
+import "./alert-cycle.test.mjs";
+
+import "./scheduler.test.mjs";
+
+test("single-host API: no second host or DNS redundancy required",async()=>{
+  const env=environment();
+  env.WRITE_TOKENS=JSON.stringify({"node-a":one});
+  env.DNS_HOSTS="[]";
+  assert.equal((await upload(env)).status,204);
+  assert.equal((await upload(env,"node-b",two)).status,401);
+  const fresh=await (await status(env)).json();
+  assert.deepEqual(Object.keys(fresh.hosts),["node-a"]);
+  assert.equal(fresh.dns,null);
+  assert.equal(fresh.hosts["node-a"].state,"fresh");
+  const stale=await (await status(env,now+541)).json();
+  assert.equal(stale.hosts["node-a"].state,"stale");
+});
+
+import "../widget/widget.test.mjs";
