@@ -29,7 +29,8 @@ export function observations(status, dnsMembers = []) {
     result.push({key:"group:dns", host:null, kind:"dns",
       value: !fresh ? "unknown" : status.dns.state === "healthy" ? "good" :
         status.dns.state === "degraded" ? "bad" : "unknown",
-      stamp: fresh ? Math.min(...rows.map(r => r.data.generated_at)) : null});
+      stamp: fresh ? Math.min(...rows.map(r => r.data.generated_at)) : null,
+      stamps: fresh ? rows.map(r => r.data.generated_at) : null});
   }
   return result;
 }
@@ -47,15 +48,19 @@ export function advanceAlerts(previous, status, dnsMembers = []) {
     const row = {...old};
     next[obs.key] = row;
     if (obs.stamp !== null && obs.stamp < old.stamp) continue;
+    if (obs.stamps && old.stamps && obs.stamps.some((s,i) => s < old.stamps[i])) continue;
     if (obs.value === "unknown" || obs.stamp === null) {
       row.pending = 0;
       // Do not count this sample again if it later appears from a stale cache.
       if (obs.stamp !== null) row.stamp = Math.max(row.stamp, obs.stamp);
+      if (obs.stamps) row.stamps = obs.stamps;
       continue;
     }
     const heartbeat = obs.kind === "heartbeat";
     const aged = heartbeat && obs.value === "bad" && old.value === "good";
+    if (obs.stamps && old.stamps && !obs.stamps.every((s,i) => s > old.stamps[i])) continue;
     if (obs.stamp === old.stamp && !aged) continue;
+    if (obs.stamps) row.stamps = obs.stamps;
     row.stamp = obs.stamp;
     row.value = obs.value;
     if (obs.value === "good") {
