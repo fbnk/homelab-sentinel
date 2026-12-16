@@ -4,9 +4,13 @@ Your homelab. At a glance.
 
 Lightweight, privacy-first infrastructure monitoring for self-hosters. Start with one Linux server and grow with your homelab. Optional external heartbeat monitoring, Pushover notifications and read-only iOS widgets use your own Cloudflare account. No second local server or inbound port forwarding is required for the default setup. Remote monitoring sends selected metrics and check results to Cloudflare; notification messages include host identifiers and incident categories.
 
-## Development preview: installation and hardening (0.1.0.dev7)
+## 0.1.0-alpha.1 | First public alpha candidate
 
-Python 3.11+ and the standard library only for the agent; Node.js 22+ for Worker tests. This is a private development preview, not a production replacement.
+Python 3.11+ and the standard library only for the agent; Node.js 22+ for Worker tests. This is an early alpha, not a production replacement. Ubuntu 24.04 with systemd is the initial tested Linux installation target.
+
+### Quick start
+
+Start with a [local-only dry run](#run). No cloud account, Docker or second host is needed. See the [installation guide](deploy/README.md) for managed systemd setup, then optionally configure the [remote status API](worker/README.md) and [iOS widget](widget/README.md). You can also try the widget demos without a server.
 
 ### Run
 
@@ -74,10 +78,14 @@ node --test worker/test.mjs
 
 true = observed healthy/present, false = observed failed/absent, null = unavailable, indeterminate or skipped. Disabled checks are omitted. TCP reachability does not imply application health. DNS checks only test whether an IPv4 answer is returned.
 
+### License and security
+
+Application code: [MIT](LICENSE). Embedded wordmark outlines: SIL OFL 1.1; see [third-party notices](THIRD_PARTY_NOTICES.md). Please follow [SECURITY.md](SECURITY.md) for vulnerability reports and [CONTRIBUTING.md](CONTRIBUTING.md) for contributions.
+
 ### Development & maintenance
 
 Founded and maintained by [fbnk](https://github.com/fbnk). Development is AI-assisted using ChatGPT for architecture, implementation, testing, security review and documentation. The human maintainer is responsible for technical decisions, code quality, security and releases.
 
 ### Not implemented in this snapshot
 
-Complete state/layout migration tooling, automatic reinstall with retained configuration, crash-durable rollback, adding helper units to an existing installation, and final public release/security review. The development preview has been exercised against isolated Cloudflare resources and iOS previews with synthetic data; long-duration notification deduplication, runtime restart persistence, multi-host live widget rendering and actual home-screen refresh remain to be verified. Recovery monitoring cannot yet distinguish disabled optional checks from missing observations; an active incident may remain open until all recovery fields report OK. Do not deploy in place of an existing collector. Application licensing and full provenance review remain pending; do not publish this preview.
+Complete state/layout migration tooling, automatic reinstall with retained configuration, crash-durable rollback, adding helper units to an existing installation, and final public release/security review. The development preview has been exercised against isolated Cloudflare resources and iOS previews with synthetic data; long-duration notification deduplication, runtime restart persistence, multi-host live widget rendering and actual home-screen refresh remain to be verified. Recovery monitoring cannot yet distinguish disabled optional checks from missing observations; an active incident may remain open until all recovery fields report OK. Do not deploy in place of an existing collector. See [the security review](docs/alpha-security-review.md) for residual risks and [release notes](CHANGELOG.md) for the scope of this alpha.
