@@ -73,3 +73,17 @@ test("alert cycle: credentials validated before storage mutation",async()=>{
   await assert.rejects(f.run(view(1000,"stale"),1600,{env:{ALERTS_ENABLED:"true"}}),/configuration/);
   assert.equal(f.map.size,0);
 });
+
+test("alert cycle: internally inconsistent incident rows fail closed",async()=>{
+  for(const [key,patch] of [
+    ["a:heartbeat",{active:true,value:"good"}],
+    ["a:heartbeat",{pending:1,value:"bad"}],
+    ["a:containers",{pending:1,value:"good"}]
+  ]){
+    const f=fixture();await f.run(view(),1000);
+    const saved=[...f.map.values()][0];
+    Object.assign(saved.rows[key],patch);
+    await assert.rejects(f.run(view(1060),1060),/alert state/);
+    assert.equal(f.sent.length,0);
+  }
+});
