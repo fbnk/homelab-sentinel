@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Homelab Sentinel OSS collector every three minutes
+
+[Timer]
+OnActiveSec=15s
+OnUnitInactiveSec=3min
+AccuracySec=5s
+Unit=homelab-sentinel-oss.service
+
+[Install]
+WantedBy=timers.target
