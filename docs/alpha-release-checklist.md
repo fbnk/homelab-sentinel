@@ -10,7 +10,8 @@ Target: v0.1.0-alpha.1. Keep the repository private until the maintainer explici
 
 ## Publication blockers
 
-- [ ] Maintainer confirms application license and copyright notice; add LICENSE and third-party notices separately. Preserve the embedded Orbitron OFL notice; review the derived outline distribution and provenance.
+- [x] Maintainer confirmed MIT and Copyright (c) 2026 fbnk. LICENSE, THIRD_PARTY_NOTICES.md and separate OFL notice added; original embedded notice retained.
+- [ ] Complete review of the derived outline distribution and provenance, including reserved font name usage.
 - [ ] Inspect all tracked files and reachable Git history, including deleted files, for credentials, private deployment identifiers, local addresses, personal metadata and copied private logs. Inspect public-facing PR/issue text, comments, attachments, Actions logs/artifacts and commit author metadata separately. Git ignore rules are not evidence of clean history.
 - [ ] Resolve any sensitive findings before changing visibility; revoke or rotate exposed credentials as necessary. Do not copy secret values into a report.
 - [ ] Review application and third-party code provenance, dependencies and applicable notices.
