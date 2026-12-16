@@ -115,3 +115,86 @@ class InstallTests(unittest.TestCase):
             self.assertFalse(app.exists())
             self.assertFalse(etc.exists())
             self.assertEqual(list(units.iterdir()), [])
+
+
+    def test_upload_config_contains_only_origin_and_credential_path(self):
+        cfg = tomllib.loads(installer.upload_config("node-a", "https://example.invalid/").decode())
+        self.assertEqual(cfg["agent"]["name"], "node-a")
+        self.assertEqual(cfg["transport"], {
+            "enabled": True, "url": "https://example.invalid",
+            "token_file": "/run/credentials/homelab-sentinel-oss.service/write_token"})
+        for origin in ("http://example.invalid", "https://user@example.invalid",
+                       "https://example.invalid/path", "https://127.0.0.1",
+                       "https://example.invalid?x=1", "https://example.invalid:99999",
+                       "https://-bad.invalid", 'https://example.invalid"\n'):
+            with self.subTest(origin=origin), self.assertRaises(ValueError):
+                installer.upload_config("node-a", origin)
+
+    def test_token_format(self):
+        self.assertEqual(installer.token_bytes("a"*64), b"a"*64+b"\n")
+        for token in ("", "A"*64, "a"*63, "a"*64+"\n", "g"*64):
+            with self.assertRaises(ValueError):
+                installer.token_bytes(token)
+
+    def test_upload_setup_is_stopped_and_token_is_owner_only(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            etc, units = root / "etc", root / "units"
+            etc.mkdir(); units.mkdir()
+            old = installer.config_bytes("old-host")
+            new = installer.upload_config("node-a", "https://example.invalid")
+            cfg = etc / "agent.toml"
+            cfg.write_bytes(old)
+            calls = []
+            token = installer.token_bytes("a"*64)
+            installer.configure_upload(old, new, token, b"# dropin", etc=etc, units=units,
+                                       runner=lambda *args: calls.append(args))
+            self.assertEqual(cfg.read_bytes(), new)
+            self.assertEqual((etc / "write-token").read_bytes(), token)
+            self.assertEqual((etc / "write-token").stat().st_mode & 0o777, 0o600)
+            self.assertNotIn(token.strip(), cfg.read_bytes())
+            self.assertEqual([x[:2] for x in calls],
+                             [(installer.ANALYZE, "verify"), (installer.SYSTEMCTL, "daemon-reload")])
+
+    def test_upload_failure_restores_config_and_removes_new_credential(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            etc, units = root / "etc", root / "units"
+            etc.mkdir(); units.mkdir()
+            old = installer.config_bytes("old-host")
+            cfg = etc / "agent.toml"
+            cfg.write_bytes(old)
+            def fail(*args):
+                raise ValueError("verify failed")
+            with self.assertRaisesRegex(ValueError, "verify failed"):
+                installer.configure_upload(old, installer.upload_config("node-a", "https://example.invalid"),
+                                           installer.token_bytes("a"*64), b"# dropin",
+                                           etc=etc, units=units, runner=fail)
+            self.assertEqual(cfg.read_bytes(), old)
+            self.assertEqual(list(etc.iterdir()), [cfg])
+            self.assertEqual(list(units.iterdir()), [])
+
+    def test_upload_refuses_modified_configuration_and_existing_credential(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            etc, units = root / "etc", root / "units"
+            etc.mkdir(); units.mkdir()
+            old = installer.config_bytes("old-host")
+            cfg = etc / "agent.toml"
+            cfg.write_bytes(b"custom config")
+            new = installer.upload_config("node-a", "https://example.invalid")
+            token = installer.token_bytes("a"*64)
+            def runner(*args):
+                self.fail("unexpected system call")
+            with self.assertRaises(ValueError):
+                installer.configure_upload(old, new, token, b"# dropin",
+                                           etc=etc, units=units, runner=runner)
+            self.assertEqual(cfg.read_bytes(), b"custom config")
+            cfg.write_bytes(old)
+            existing = etc / "write-token"
+            existing.write_bytes(b"existing")
+            with self.assertRaises(FileExistsError):
+                installer.configure_upload(old, new, token, b"# dropin",
+                                           etc=etc, units=units, runner=runner)
+            self.assertEqual(existing.read_bytes(), b"existing")
+            self.assertEqual(cfg.read_bytes(), old)
