@@ -274,7 +274,13 @@ function badge(parent,state,l) {
 }
 function graph(parent,values,tone,w,h,l) {
   const groups=graphPoints(values,w,h);
-  if(!groups.length){txt(parent,tr("No history",l),10,C.muted);return;}
+  if(!groups.length){
+    // Reserve the same chart footprint as a populated graph. Missing data
+    // must not move either metric column or be represented as a zero line.
+    const empty=stack(parent);empty.size=new Size(w,h);
+    const label=stack(empty,true);txt(label,tr("No history",l),10,C.muted);label.addSpacer();
+    empty.addSpacer();return;
+  }
   const d=new DrawContext();d.size=new Size(w,h);d.opaque=false;d.respectScreenScale=true;
   d.setStrokeColor(color(C.line));d.setLineWidth(0.6);
   for(const y of [2,h/2,h-2]){
