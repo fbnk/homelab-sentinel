@@ -360,14 +360,14 @@ def read_health_status(config, now=None):
                 or not validate_observations(config, data["infrastructure"], data["targets"], data["recovery"], now)):
             raise ValueError("Invalid health snapshot")
         fields, targets, recovery = data["infrastructure"], data["targets"], data["recovery"]
-        if config.dns_monitor.watchdog_service:
+        if config.dns_monitor.enabled and config.dns_monitor.watchdog_service:
             stamp = fields["dns_observed_at"]
             if stamp is None or now - stamp > config.dns_monitor.watchdog_max_age_seconds:
                 for key in (*WATCHDOG_FIELDS, "dns_owner", "dns_observed_at"):
                     fields[key] = None
                 if targets["dns_monitor"] is True:
                     targets["dns_monitor"] = None
-        if config.dns_monitor.sync_container:
+        if config.dns_monitor.enabled and config.dns_monitor.sync_container:
             fields["sync_status"] = sync_status(fields["sync_last_success"], now, config.dns_monitor)
         if recovery is not None:
             recovery["freshness_status"] = age_status(recovery["last_success"], now, config.recovery.backup_max_age_hours)
