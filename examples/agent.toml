@@ -1,0 +1,17 @@
+[agent]
+name = "example-host"
+
+[system]
+cpu_sample_seconds = 1.0
+disk_path = "/"
+
+[dns]
+enabled = false
+server = "127.0.0.1"
+name = "example.org"
+# vip = "192.0.2.10"
+
+[storage]
+nfs_mounts = []
+# tcp_host = "192.0.2.20"
+# tcp_ports = [2049]
