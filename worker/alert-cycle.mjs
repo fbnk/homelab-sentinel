@@ -23,7 +23,8 @@ function validState(saved, status, members, now) {
     return exact(row,fields) && typeof row.active==="boolean" &&
       [0,1].includes(row.pending) && stamp(row.stamp) && row.stamp<=now+30 &&
       ["unknown","good","bad"].includes(row.value) &&
-      (!row.active || row.pending===0) &&
+      (!row.active || (row.pending===0 && row.value==="bad")) &&
+      (row.pending===0 || (row.value==="bad" && o.kind!=="heartbeat")) &&
       (!Object.hasOwn(row,"stamps") || (Array.isArray(row.stamps) &&
         row.stamps.length===members.length && row.stamps.every(s=>stamp(s)&&s<=now+30) &&
         Math.min(...row.stamps)===row.stamp));
