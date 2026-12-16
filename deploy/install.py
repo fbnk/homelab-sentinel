@@ -78,6 +78,58 @@ def manifest_bytes(files, *, app=APP, etc=ETC, units=UNITS):
                        sort_keys=True, indent=2) + "\n").encode("ascii")
 
 
+
+def read_manifest(raw, *, app=APP, units=UNITS):
+    def unique(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError("Duplicate manifest key")
+            result[key] = value
+        return result
+
+    data = json.loads(raw, object_pairs_hook=unique)
+    if (not isinstance(data, dict) or set(data) != {"schema_version", "files"}
+            or type(data["schema_version"]) is not int or data["schema_version"] != 1
+            or not isinstance(data["files"], dict) or len(data["files"]) > 256):
+        raise ValueError("Invalid installation manifest")
+    paths = {}
+    for key, digest in data["files"].items():
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-f0-9]{64}", digest):
+            raise ValueError("Invalid managed file digest")
+        if key.startswith("app/"):
+            path = app / key[4:]
+        elif key.startswith("units/"):
+            path = units / key[6:]
+        else:
+            raise ValueError("Invalid managed file key")
+        if managed_key(path, app=app, units=units) != key:
+            raise ValueError("Noncanonical managed file key")
+        paths[path] = digest
+    if not {units / SERVICE, units / TIMER,
+            *(app / "sentinel" / name for name in
+              ("__init__.py", "__main__.py", "config.py", "agent.py", "transport.py"))} <= paths.keys():
+        raise ValueError("Incomplete installation manifest")
+    if (units / HELPER_SERVICE in paths) != (units / HELPER_TIMER in paths):
+        raise ValueError("Incomplete helper units")
+    return paths
+
+
+def verified_inventory(raw, *, app=APP, units=UNITS):
+    paths = read_manifest(raw, app=app, units=units)
+    contents = {}
+    for path, digest in paths.items():
+        trusted_directory(path.parent)
+        trusted_file(path)
+        data = source_bytes(path)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(f"Managed file changed: {path}")
+        contents[path] = data
+    if set((app / "sentinel").iterdir()) != {p for p in paths if p.parent == app / "sentinel"}:
+        raise ValueError("Unexpected installed package entries")
+    return contents
+
+
 def plan(host, source=SOURCE, *, with_helper=False):
     """Pure filesystem read; no subprocess, root, network or system writes."""
     package = source / "sentinel"
@@ -295,12 +347,14 @@ def replace_config(path, data):
             os.unlink(temp)
 
 
-def configure_upload(old, new, token, dropin, *, etc=ETC, units=UNITS, runner=run):
+def configure_upload(old, new, token, dropin, *, etc=ETC, units=UNITS, runner=run,
+                     inventory=None):
     """Prepare upload, but never start or enable. Caller preflights first."""
     cfg = etc / "agent.toml"
     folder = units / (SERVICE + ".d")
     created = []
     replaced = False
+    inventory_replaced = False
     reload_attempted = False
     if source_bytes(cfg) != old:
         raise ValueError("Configuration changed; refusing to overwrite")
@@ -312,11 +366,22 @@ def configure_upload(old, new, token, dropin, *, etc=ETC, units=UNITS, runner=ru
         write_new(folder / "10-upload.conf", dropin, created)
         replace_config(cfg, new)
         replaced = True
+        if inventory is not None:
+            manifest_path, old_manifest, new_manifest = inventory
+            if source_bytes(manifest_path) != old_manifest:
+                raise ValueError("Installation manifest changed")
+            replace_config(manifest_path, new_manifest)
+            inventory_replaced = True
         runner(ANALYZE, "verify", str(units / SERVICE), str(units / TIMER))
         reload_attempted = True
         runner(SYSTEMCTL, "daemon-reload")
     except BaseException:
         failures = []
+        if inventory_replaced:
+            try:
+                replace_config(manifest_path, old_manifest)
+            except OSError:
+                failures.append(str(manifest_path))
         if replaced:
             try:
                 replace_config(cfg, old)
@@ -363,8 +428,16 @@ def main():
             upload_preflight(previous)
             dropin = source_bytes(SOURCE / "deploy/systemd/upload.conf.example")
             print("Preparing HTTPS upload for", args.host, "to", args.origin)
+            inventory = None
+            manifest_path = APP / MANIFEST_NAME
+            if os.path.lexists(manifest_path):
+                trusted_file(manifest_path)
+                original = source_bytes(manifest_path)
+                managed = verified_inventory(original)
+                managed[UNITS / (SERVICE + ".d") / "10-upload.conf"] = dropin
+                inventory = (manifest_path, original, manifest_bytes(managed))
             token = prompt_token()
-            configure_upload(old, new, token, dropin)
+            configure_upload(old, new, token, dropin, inventory=inventory)
             print("Upload configured. Collector and timer remain stopped; no network request performed.")
             return
         if args.origin is not None or args.previous_host is not None:
