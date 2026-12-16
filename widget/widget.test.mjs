@@ -144,3 +144,15 @@ test("widget: missing history reserves the same chart footprint",()=>{
     assert.ok(nodes.some(n=>n.imageSize?.width===126&&n.imageSize?.height===height));
   }
 });
+
+test("widget: free capacity has a fixed gap below SSD usage bar",()=>{
+  const a=context(),m=a.demoModel(false),w=a.render(m,"large",p);
+  const flatten=n=>[n,...(n.children||[]).flatMap(flatten)];
+  const disk=flatten(w).find(n=>n.children?.[0]?.value==="SSD");
+  assert.ok(disk);
+  const barIndex=disk.children.findIndex(n=>n.imageSize?.width===66&&n.imageSize?.height===4);
+  assert.ok(barIndex>=0);
+  assert.equal(disk.children[barIndex+1].spacer,true);
+  assert.equal(disk.children[barIndex+1].length,3);
+  assert.match(disk.children[barIndex+2].value,/GiB free$/);
+});
