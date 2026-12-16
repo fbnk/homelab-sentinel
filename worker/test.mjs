@@ -137,3 +137,5 @@ test("real Python collector wire contract", {skip:!process.env.SENTINEL_FIXTURE}
 
 // Run the pure incident policy suite in the existing Worker CI entrypoint.
 import "./alerts.test.mjs";
+
+import "./pushover.test.mjs";
