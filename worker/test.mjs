@@ -139,3 +139,5 @@ test("real Python collector wire contract", {skip:!process.env.SENTINEL_FIXTURE}
 import "./alerts.test.mjs";
 
 import "./pushover.test.mjs";
+
+import "./alert-cycle.test.mjs";
