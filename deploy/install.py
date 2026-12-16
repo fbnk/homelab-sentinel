@@ -522,6 +522,104 @@ def adopt(expected, *, app=APP, units=UNITS):
         raise
 
 
+
+def update_preflight(host):
+    if sys.platform != "linux" or os.geteuid() != 0:
+        raise ValueError("Update requires Linux and root")
+    if Path("/proc/1/comm").read_text().strip() != "systemd":
+        raise ValueError("A running systemd system manager is required")
+    for p in (SOURCE, SOURCE / "deploy", SOURCE / "deploy/systemd", SOURCE / "sentinel",
+              APP, APP / "sentinel", ETC, UNITS):
+        trusted_directory(p)
+    trusted_file(Path(__file__))
+    manifest = APP / MANIFEST_NAME
+    trusted_file(manifest)
+    raw = source_bytes(manifest)
+    old = verified_inventory(raw)
+    check_stopped_units(old)
+    cfg = ETC / "agent.toml"
+    trusted_file(cfg)
+    config = tomllib.loads(source_bytes(cfg).decode("utf-8"))
+    if config.get("agent", {}).get("name") != host_name(host):
+        raise ValueError("Installed host identifier differs")
+    with_upload = UNITS / (SERVICE + ".d") / "10-upload.conf" in old
+    if config.get("transport", {}).get("enabled", False) is not with_upload:
+        raise ValueError("Transport configuration differs from managed upload mode")
+    if with_upload:
+        token = ETC / "write-token"
+        trusted_file(token)
+        if stat.S_IMODE(token.lstat().st_mode) != 0o600 or token.lstat().st_gid != 0:
+            raise ValueError("Unexpected source credential permissions")
+        if config["transport"].get("token_file") != f"/run/credentials/{SERVICE}/write_token":
+            raise ValueError("Unexpected installed credential path")
+    new = reviewed_files(with_helper=UNITS / HELPER_SERVICE in old, with_upload=with_upload)
+    # This first updater supports changes to existing managed files only.
+    # A future layout migration must explicitly handle added/removed paths.
+    if old.keys() != new.keys():
+        raise ValueError("Managed layout changed; explicit migration required")
+    for path in (*old, manifest):
+        info = path.lstat()
+        if info.st_gid != 0 or stat.S_IMODE(info.st_mode) != 0o644:
+            raise ValueError(f"Unexpected managed file permissions: {path}")
+    # Validate the existing config using the reviewed candidate parser,
+    # without running collection or reading the token.
+    run(PYTHON, "-I", "-B", "-c",
+        "import sys; from pathlib import Path; sys.path.insert(0,sys.argv[1]); "
+        "from sentinel.config import load_config; load_config(Path(sys.argv[2]))",
+        str(SOURCE), str(cfg))
+    return raw, old, new
+
+
+def update_installation(raw, old, new, *, app=APP, units=UNITS, runner=run,
+                        check_units=check_stopped_units):
+    """Update an unchanged, stopped managed layout; rollback ordinary failures."""
+    if old.keys() != new.keys():
+        raise ValueError("Managed layout changed; explicit migration required")
+    manifest = app / MANIFEST_NAME
+    if source_bytes(manifest) != raw:
+        raise ValueError("Installation manifest changed")
+    compare_reviewed(old, app=app)
+    check_units(old, units=units, runner=runner)
+    changed = [path for path in old if old[path] != new[path]]
+    if not changed:
+        return 0
+    replaced = []
+    manifest_replaced = False
+    reload_attempted = False
+    try:
+        for path in changed:
+            replace_config(path, new[path])
+            replaced.append(path)
+        names = unit_names(units / HELPER_SERVICE in new)
+        runner(ANALYZE, "verify", *(str(units / name) for name in names))
+        reload_attempted = True
+        runner(SYSTEMCTL, "daemon-reload")
+        check_units(new, units=units, runner=runner)
+        replace_config(manifest, manifest_bytes(new, app=app, units=units))
+        manifest_replaced = True
+    except BaseException:
+        failures = []
+        if manifest_replaced:
+            try:
+                replace_config(manifest, raw)
+            except OSError:
+                failures.append(str(manifest))
+        for path in reversed(replaced):
+            try:
+                replace_config(path, old[path])
+            except OSError:
+                failures.append(str(path))
+        if reload_attempted:
+            try:
+                runner(SYSTEMCTL, "daemon-reload")
+            except Exception:
+                failures.append("systemd daemon-reload")
+        if failures:
+            print("Rollback incomplete; inspect: " + ", ".join(failures), file=sys.stderr)
+        raise
+    return len(changed)
+
+
 def main():
     parser = argparse.ArgumentParser(description="Homelab Sentinel OSS local-only installer")
     parser.add_argument("--host", required=True, help="Unique host identifier")
@@ -530,12 +628,21 @@ def main():
     mode.add_argument("--install", action="store_true", help="Create fresh local-only installation")
     mode.add_argument("--configure-upload", action="store_true", help="Prepare optional HTTPS upload without starting")
     mode.add_argument("--adopt", action="store_true", help="Record a matching existing stopped installation")
+    mode.add_argument("--update", action="store_true", help="Update a stopped managed installation")
     parser.add_argument("--with-helper", action="store_true", help="Include optional helper units in fresh installation or adoption")
     parser.add_argument("--with-upload", action="store_true", help="Explicitly adopt an existing upload drop-in")
     parser.add_argument("--origin", help="HTTPS Worker origin for upload configuration")
     parser.add_argument("--previous-host", help="Explicit old host identifier if renaming the fresh installation")
     args = parser.parse_args()
     try:
+        if args.update:
+            if args.with_helper or args.with_upload or args.origin is not None or args.previous_host is not None:
+                raise ValueError("Update preserves existing layout, host and transport settings")
+            raw, old, new = update_preflight(args.host)
+            count = update_installation(raw, old, new)
+            print(f"Update complete: {count} managed files changed. Configuration and credentials unchanged.")
+            print("Services and timers remain stopped; review before starting.")
+            return
         if args.adopt:
             if args.origin is not None or args.previous_host is not None:
                 raise ValueError("Adoption does not change host or origin")
