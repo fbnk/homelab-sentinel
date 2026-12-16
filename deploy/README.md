@@ -47,12 +47,22 @@ The separate --install mode is intentionally not an automatic start. It requires
 
 On a normal installation error, the installer attempts to remove only paths it created during that run. It cannot guarantee recovery after power loss, SIGKILL or concurrent administrator changes. Inspect any rollback warning before retrying. Do not remove unrelated units or configuration to bypass collision checks. Global/prefix-wide drop-ins are deliberately rejected until their effects can be reviewed. Actual root installation and subsequent manual service activation will be documented after target-system tests.
 
+## Optional privileged helper (development preview)
+
+The separate homelab-sentinel-oss-helper.service and .timer templates are not installed by the default installer. Enable only if the helper container provider or DNS/recovery observations are explicitly configured. The helper uses the same root-controlled agent.toml, requires root and the fixed /run/homelab-sentinel-oss output directory (owner UID 0), and refuses symlinked or writable configuration ancestry. Installed recovery state directories must also have root-controlled, non-symlinked ancestry and be outside protected home directories. Existing manual helper invocations remain available.
+
+The helper runs one-shot with a separate 45-second completion-relative timer, five-second accuracy and 90-second service timeout. RuntimeDirectory is root-owned 0755 and preserved between invocations; snapshots are atomically published 0644. These snapshots are readable by local users, contain configured identifiers/statuses, and must not contain secrets. A stale snapshot is not reported as healthy; long helper executions can exceed the default 120-second freshness window. The collector does not depend on the helper and retains its Docker socket restrictions.
+
+The helper has a read-only system filesystem, no Linux capabilities, private network, Unix sockets only, protected home directories and masked source write-token/collector credential paths. It never uploads. The Docker socket remains intentionally accessible to the helper: access to the Docker daemon is effectively root-equivalent and these systemd restrictions do not constrain actions the daemon can perform on its behalf. Do not treat this as a Docker API authorization boundary. Fixed read-only commands in reviewed helper code are essential. Prefer cAdvisor when it meets your needs without local privileged Docker access. DNS/recovery providers and the Docker CLI require actual target compatibility testing.
+
+Before installing optional units, verify the runtime directory is absent or exclusively managed by this helper, the source and installed package are reviewed/root-controlled, and there are no unit, drop-in or enablement collisions. Do not reuse another application's runtime directory. No helper unit has been automatically installed or enabled by the installer. Automated optional helper provisioning and lifecycle handling remain pending.
+
 ## Acceptance gates
 
 - Verify units and effective drop-ins on the target distribution, including credential ownership/mode and root-controlled paths.
 - Run a one-shot local baseline, confirm non-root execution and isolation, then exercise actual timer recurrence.
 - Test the optional upload mode against a separate synthetic or isolated staging host and credentials; never modify production.
 - Verify stop, uninstall and rollback behavior; preserve existing configuration and unrelated services.
-- Review the privileged helper separately. Docker status and DNS/recovery helpers are not installed by these templates.
+- Review the privileged helper separately. Optional helper templates exist but are not installed by the default installer; validate each provider separately.
 
-No service has been installed by this repository change. Fresh local installation and best-effort rollback are implemented and covered by offline tests; optional credential configuration is implemented for a fresh minimal install; its actual systemd runtime behavior, helper units and update/uninstall remain pending. Do not enable the timer from this document alone.
+No service has been installed by this repository change. Fresh local installation and best-effort rollback are implemented and covered by offline tests; optional credential configuration is implemented for a fresh minimal install; its actual systemd runtime behavior has been tested on the initial Ubuntu target; optional helper live validation, provisioning and update/uninstall remain pending. Do not enable the timer from this document alone.
