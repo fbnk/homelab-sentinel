@@ -80,8 +80,14 @@ def preflight():
         raise ValueError("Installation requires Linux and root")
     if Path("/proc/1/comm").read_text().strip() != "systemd":
         raise ValueError("A running systemd system manager is required")
-    for p in (APP.parent, ETC.parent, UNITS):
+    for p in (APP.parent, ETC.parent, UNITS, SOURCE, SOURCE / "sentinel",
+              SOURCE / "deploy", SOURCE / "deploy/systemd"):
         trusted_directory(p)
+    for p in [Path(__file__), *sorted((SOURCE / "sentinel").glob("*.py")),
+              SOURCE / "deploy/systemd" / SERVICE, SOURCE / "deploy/systemd" / TIMER]:
+        info = p.lstat()
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+            raise ValueError(f"Untrusted installation source: {p}")
     for p in (APP, ETC, UNITS / SERVICE, UNITS / TIMER):
         absent(p)
     run(PYTHON, "-I", "-c", "import sys; assert sys.version_info >= (3, 11)")
@@ -165,13 +171,14 @@ def main():
     mode.add_argument("--install", action="store_true", help="Create fresh local-only installation")
     args = parser.parse_args()
     try:
+        if args.install:
+            preflight()
         files = plan(args.host)
         print("Mode: local-only; upload disabled; no credentials; no automatic start")
         print("Host:", args.host)
         for path in files:
             print("CREATE", path)
         if args.install:
-            preflight()
             install(files)
             print("Installed. Service and timer have not been started or enabled.")
             print("Review effective units before manually starting anything.")
