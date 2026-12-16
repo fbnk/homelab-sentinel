@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
-"""Explicit fresh local-only installation; never start or enable a unit."""
+"""Explicit installation management; never start or enable a unit."""
 import argparse
 import getpass
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -16,6 +18,9 @@ from urllib.parse import urlsplit
 NAME = "homelab-sentinel-oss"
 SERVICE = NAME + ".service"
 TIMER = NAME + ".timer"
+HELPER_SERVICE = NAME + "-helper.service"
+HELPER_TIMER = NAME + "-helper.timer"
+MANIFEST_NAME = "install-manifest.json"
 SOURCE = Path(__file__).resolve().parents[1]
 APP = Path("/opt") / NAME
 ETC = Path("/etc") / NAME
@@ -45,7 +50,35 @@ def source_bytes(path):
     return path.read_bytes()
 
 
-def plan(host, source=SOURCE):
+
+def unit_names(with_helper=False):
+    return (SERVICE, TIMER, HELPER_SERVICE, HELPER_TIMER) if with_helper else (SERVICE, TIMER)
+
+
+def managed_key(path, *, app=APP, units=UNITS):
+    # Only known application modules, exact unit names and upload drop-in.
+    # User configuration and secrets never belong to the managed inventory.
+    if path.parent == app / "sentinel" and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*\.py", path.name):
+        return "app/sentinel/" + path.name
+    if path.parent == units and path.name in unit_names(True):
+        return "units/" + path.name
+    if path == units / (SERVICE + ".d") / "10-upload.conf":
+        return "units/" + SERVICE + ".d/10-upload.conf"
+    raise ValueError(f"Not a managed installation path: {path}")
+
+
+def manifest_bytes(files, *, app=APP, etc=ETC, units=UNITS):
+    entries = {}
+    for path, data in files.items():
+        if path in (etc / "agent.toml", app / MANIFEST_NAME):
+            continue
+        key = managed_key(path, app=app, units=units)
+        entries[key] = hashlib.sha256(data).hexdigest()
+    return (json.dumps({"schema_version": 1, "files": entries},
+                       sort_keys=True, indent=2) + "\n").encode("ascii")
+
+
+def plan(host, source=SOURCE, *, with_helper=False):
     """Pure filesystem read; no subprocess, root, network or system writes."""
     package = source / "sentinel"
     if not stat.S_ISDIR(package.lstat().st_mode):
@@ -55,8 +88,9 @@ def plan(host, source=SOURCE):
         raise ValueError("Incomplete source package")
     files = {APP / "sentinel" / p.name: source_bytes(p) for p in modules}
     files[ETC / "agent.toml"] = config_bytes(host)
-    for name in (SERVICE, TIMER):
+    for name in unit_names(with_helper):
         files[UNITS / name] = source_bytes(source / "deploy/systemd" / name)
+    files[APP / MANIFEST_NAME] = manifest_bytes(files)
     return files
 
 
@@ -79,7 +113,7 @@ def run(*args, capture=False, check=True):
                           env=ENV, cwd="/", timeout=45)
 
 
-def preflight():
+def preflight(with_helper=False):
     if sys.platform != "linux" or os.geteuid() != 0:
         raise ValueError("Installation requires Linux and root")
     if Path("/proc/1/comm").read_text().strip() != "systemd":
@@ -88,22 +122,23 @@ def preflight():
               SOURCE / "deploy", SOURCE / "deploy/systemd"):
         trusted_directory(p)
     for p in [Path(__file__), *sorted((SOURCE / "sentinel").glob("*.py")),
-              SOURCE / "deploy/systemd" / SERVICE, SOURCE / "deploy/systemd" / TIMER]:
+              *(SOURCE / "deploy/systemd" / name for name in unit_names(with_helper))]:
         info = p.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise ValueError(f"Untrusted installation source: {p}")
-    for p in (APP, ETC, UNITS / SERVICE, UNITS / TIMER):
+    for p in (APP, ETC, *(UNITS / name for name in unit_names(True))):
         absent(p)
+    absent(Path("/run") / NAME)
     run(PYTHON, "-I", "-c", "import sys; assert sys.version_info >= (3, 11)")
     # Inspect the manager's actual unit search path, including runtime units,
     # dangling aliases and name-specific or prefix-wide drop-in directories.
     paths = run(SYSTEMCTL, "show", "-p", "UnitPath", "--value", capture=True).stdout.split()
     if not paths or str(UNITS) not in paths or not all(Path(p).is_absolute() for p in paths):
         raise ValueError("Could not establish systemd unit search paths")
-    for name in (SERVICE, TIMER):
+    for name in unit_names(True):
         suffix = name.rsplit(".", 1)[1]
         prefixes = [name + ".d", suffix + ".d"]
-        parts = NAME.split("-")
+        parts = name.rsplit(".", 1)[0].split("-")
         prefixes.extend("-".join(parts[:i]) + "-." + suffix + ".d" for i in range(1,len(parts)))
         for raw in paths:
             base = Path(raw)
@@ -144,7 +179,8 @@ def install(files, *, app=APP, etc=ETC, units=UNITS, runner=run):
         # Install code and config before exposing systemd unit definitions.
         for path, data in files.items():
             write_new(path, data, created)
-        runner(ANALYZE, "verify", str(units / SERVICE), str(units / TIMER))
+        names = unit_names((units / HELPER_SERVICE) in files)
+        runner(ANALYZE, "verify", *(str(units / name) for name in names))
         reload_attempted = True
         runner(SYSTEMCTL, "daemon-reload")
     except BaseException:
@@ -311,11 +347,14 @@ def main():
     mode.add_argument("--plan", action="store_true", help="Print installation plan only")
     mode.add_argument("--install", action="store_true", help="Create fresh local-only installation")
     mode.add_argument("--configure-upload", action="store_true", help="Prepare optional HTTPS upload without starting")
+    parser.add_argument("--with-helper", action="store_true", help="Include optional inactive helper units in fresh installation")
     parser.add_argument("--origin", help="HTTPS Worker origin for upload configuration")
     parser.add_argument("--previous-host", help="Explicit old host identifier if renaming the fresh installation")
     args = parser.parse_args()
     try:
         if args.configure_upload:
+            if args.with_helper:
+                raise ValueError("--with-helper is only for fresh installation or plan")
             if not args.origin:
                 raise ValueError("--origin is required for upload configuration")
             previous = args.previous_host or args.host
@@ -331,10 +370,11 @@ def main():
         if args.origin is not None or args.previous_host is not None:
             raise ValueError("Upload options require --configure-upload")
         if args.install:
-            preflight()
-        files = plan(args.host)
+            preflight(args.with_helper)
+        files = plan(args.host, with_helper=args.with_helper)
         print("Mode: local-only; upload disabled; no credentials; no automatic start")
         print("Host:", args.host)
+        print("Optional helper units:", "included, inactive" if args.with_helper else "not included")
         for path in files:
             print("CREATE", path)
         if args.install:
