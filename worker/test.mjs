@@ -134,3 +134,6 @@ test("real Python collector wire contract", {skip:!process.env.SENTINEL_FIXTURE}
   const result=await (await status(env,data.generated_at)).json();
   assert.deepEqual(result.hosts[data.host].data,data);
 });
+
+// Run the pure incident policy suite in the existing Worker CI entrypoint.
+import "./alerts.test.mjs";
