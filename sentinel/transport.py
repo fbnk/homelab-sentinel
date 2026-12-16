@@ -4,6 +4,7 @@ import json
 import os
 import re
 import stat
+import sys
 import urllib.error
 import urllib.request
 from urllib.parse import quote
@@ -13,6 +14,26 @@ from .config import identifier, load_transport
 from .providers import NoRedirect
 
 MAX_BODY = 65536
+SYSTEMD_DIRECTORY = "/run/credentials/homelab-sentinel-oss.service"
+SYSTEMD_TOKEN = SYSTEMD_DIRECTORY + "/write_token"
+
+
+def managed_credential(path, info, fd):
+    # Ubuntu systemd 255 may use a root-owned 0440 file with a POSIX ACL
+    # for the dynamic service UID. Never allow this mode on ordinary files.
+    if (sys.platform != "linux" or os.fspath(path) != SYSTEMD_TOKEN
+            or os.environ.get("CREDENTIALS_DIRECTORY") != SYSTEMD_DIRECTORY
+            or info.st_uid != 0 or info.st_gid != 0
+            or stat.S_IMODE(info.st_mode) != 0o440):
+        return False
+    # The environment alone is not evidence of trusted provenance. Check
+    # the fixed, administrator-controlled path and the opened file's ACL.
+    for directory in ("/run", "/run/credentials", SYSTEMD_DIRECTORY):
+        parent = os.lstat(directory)
+        if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != 0
+                or parent.st_mode & 0o022):
+            return False
+    return "system.posix_acl_access" in os.listxattr(fd)
 
 
 def read_token(path):
@@ -20,7 +41,8 @@ def read_token(path):
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
         if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid())
-                or info.st_mode & 0o077 or info.st_size > 128):
+                or info.st_size > 128
+                or (info.st_mode & 0o077 and not managed_credential(path, info, stream.fileno()))):
             raise ValueError("Untrusted transport credential file")
         token = stream.read(129).strip()
     if not re.fullmatch(rb"[a-f0-9]{64}", token):
