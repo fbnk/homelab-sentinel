@@ -131,3 +131,16 @@ test("widget: service rows retain fixed columns and a trailing cell spacer",()=>
   assert.ok(cells.every(n=>n.children[0].value==="●"&&n.children.at(-1).spacer===true&&n.children.at(-1).length===undefined));
   assert.ok(texts(w).includes("http (check)"));
 });
+
+test("widget: missing history reserves the same chart footprint",()=>{
+  const a=context(),m=a.demoModel(false);
+  m.hosts[0].data.ram=[];
+  const flatten=n=>[n,...(n.children||[]).flatMap(flatten)];
+  for(const [family,height] of [["large",34],["medium",24]]){
+    const nodes=flatten(a.render(m,family,p));
+    const empty=nodes.find(n=>n.size?.width===126&&n.size?.height===height);
+    assert.ok(empty);
+    assert.ok(texts(empty).includes("No history"));
+    assert.ok(nodes.some(n=>n.imageSize?.width===126&&n.imageSize?.height===height));
+  }
+});
