@@ -1,13 +1,17 @@
 #!/usr/bin/env python3
 """Explicit fresh local-only installation; never start or enable a unit."""
 import argparse
+import getpass
 import os
 from pathlib import Path
 import re
 import stat
 import subprocess
 import sys
+import tempfile
 import tomllib
+import warnings
+from urllib.parse import urlsplit
 
 NAME = "homelab-sentinel-oss"
 SERVICE = NAME + ".service"
@@ -115,13 +119,13 @@ def preflight():
             raise ValueError(f"Unit already exists or manager check failed: {name}")
 
 
-def write_new(path, data, created):
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+def write_new(path, data, created, mode=0o644):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
     created.append(path)
     with os.fdopen(fd, "wb") as stream:
         stream.write(data)
         stream.flush()
-        os.fchmod(stream.fileno(), 0o644)
+        os.fchmod(stream.fileno(), mode)
         os.fsync(stream.fileno())
 
 
@@ -163,14 +167,159 @@ def install(files, *, app=APP, etc=ETC, units=UNITS, runner=run):
         raise
 
 
+
+def upload_config(host, origin):
+    host_name(host)
+    # Restrict the setup interface to the same ordinary HTTPS DNS origins as
+    # the widget. No credentials, paths, escapes or IP literals.
+    if not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/?", origin):
+        raise ValueError("Expected an HTTPS DNS origin")
+    parts = urlsplit(origin)
+    labels = parts.hostname.split(".")
+    if (len(parts.hostname) > 253 or len(labels) < 2 or not any(c.isalpha() for c in labels[-1])
+            or not all(re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", x) for x in labels)
+            or parts.port == 0):
+        raise ValueError("Expected an HTTPS DNS origin")
+    origin = origin.rstrip("/")
+    return (config_bytes(host).decode().replace("enabled = false", "enabled = true")
+            + f'url = "{origin}"\n'
+            + f'token_file = "/run/credentials/{SERVICE}/write_token"\n').encode("ascii")
+
+
+def token_bytes(token):
+    if not re.fullmatch(r"[a-f0-9]{64}", token):
+        raise ValueError("Expected a 64-character lowercase hexadecimal write token")
+    return (token + "\n").encode("ascii")
+
+
+def prompt_token():
+    if not sys.stdin.isatty():
+        raise ValueError("Interactive terminal required for secret entry")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return token_bytes(getpass.getpass("Write token (hidden): "))
+        except getpass.GetPassWarning:
+            raise ValueError("Hidden input unavailable; refusing to read token") from None
+
+
+def trusted_file(path):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
+        raise ValueError(f"Untrusted file: {path}")
+
+
+def upload_preflight(previous_host):
+    if sys.platform != "linux" or os.geteuid() != 0:
+        raise ValueError("Configuration requires Linux and root")
+    for p in (SOURCE, SOURCE / "deploy", SOURCE / "deploy/systemd",
+              APP, APP / "sentinel", ETC, UNITS):
+        trusted_directory(p)
+    for p in (Path(__file__), SOURCE / "deploy/systemd/upload.conf.example",
+              ETC / "agent.toml", UNITS / SERVICE, UNITS / TIMER):
+        trusted_file(p)
+    for name in (SERVICE, TIMER):
+        if source_bytes(UNITS / name) != source_bytes(SOURCE / "deploy/systemd" / name):
+            raise ValueError("Installed unit differs from reviewed template")
+        if run(SYSTEMCTL, "show", "-p", "FragmentPath", "--value", name, capture=True).stdout.strip() != str(UNITS / name):
+            raise ValueError("Unexpected effective unit fragment")
+        if run(SYSTEMCTL, "show", "-p", "DropInPaths", "--value", name, capture=True).stdout.strip():
+            raise ValueError("Existing effective drop-in; refusing to change configuration")
+        if run(SYSTEMCTL, "show", "-p", "ActiveState", "--value", name, capture=True).stdout.strip() != "inactive":
+            raise ValueError("Stop collector and timer before configuration")
+    if run(SYSTEMCTL, "show", "-p", "UnitFileState", "--value", TIMER, capture=True).stdout.strip() != "disabled":
+        raise ValueError("Disable timer before configuration")
+    for p in (ETC / "write-token", UNITS / (SERVICE + ".d")):
+        absent(p)
+    if source_bytes(ETC / "agent.toml") != config_bytes(previous_host):
+        raise ValueError("Configuration differs from fresh minimal local setup; refusing to overwrite")
+
+
+def replace_config(path, data):
+    fd, temp = tempfile.mkstemp(prefix=".agent-", dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fchmod(stream.fileno(), 0o644)
+            os.fsync(stream.fileno())
+        os.replace(temp, path)
+    finally:
+        if os.path.lexists(temp):
+            os.unlink(temp)
+
+
+def configure_upload(old, new, token, dropin, *, etc=ETC, units=UNITS, runner=run):
+    """Prepare upload, but never start or enable. Caller preflights first."""
+    cfg = etc / "agent.toml"
+    folder = units / (SERVICE + ".d")
+    created = []
+    replaced = False
+    reload_attempted = False
+    if source_bytes(cfg) != old:
+        raise ValueError("Configuration changed; refusing to overwrite")
+    try:
+        write_new(etc / "write-token", token, created, mode=0o600)
+        folder.mkdir(mode=0o755)
+        created.append(folder)
+        folder.chmod(0o755)
+        write_new(folder / "10-upload.conf", dropin, created)
+        replace_config(cfg, new)
+        replaced = True
+        runner(ANALYZE, "verify", str(units / SERVICE), str(units / TIMER))
+        reload_attempted = True
+        runner(SYSTEMCTL, "daemon-reload")
+    except BaseException:
+        failures = []
+        if replaced:
+            try:
+                replace_config(cfg, old)
+            except OSError:
+                failures.append(str(cfg))
+        for path in reversed(created):
+            try:
+                if path == folder:
+                    path.rmdir()
+                else:
+                    path.unlink()
+            except OSError:
+                failures.append(str(path))
+        if reload_attempted:
+            try:
+                runner(SYSTEMCTL, "daemon-reload")
+            except Exception:
+                failures.append("systemd daemon-reload")
+        if failures:
+            print("Rollback incomplete; inspect: " + ", ".join(failures), file=sys.stderr)
+        raise
+
+
 def main():
     parser = argparse.ArgumentParser(description="Homelab Sentinel OSS local-only installer")
     parser.add_argument("--host", required=True, help="Unique host identifier")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--plan", action="store_true", help="Print installation plan only")
     mode.add_argument("--install", action="store_true", help="Create fresh local-only installation")
+    mode.add_argument("--configure-upload", action="store_true", help="Prepare optional HTTPS upload without starting")
+    parser.add_argument("--origin", help="HTTPS Worker origin for upload configuration")
+    parser.add_argument("--previous-host", help="Explicit old host identifier if renaming the fresh installation")
     args = parser.parse_args()
     try:
+        if args.configure_upload:
+            if not args.origin:
+                raise ValueError("--origin is required for upload configuration")
+            previous = args.previous_host or args.host
+            old = config_bytes(previous)
+            new = upload_config(args.host, args.origin)
+            upload_preflight(previous)
+            dropin = source_bytes(SOURCE / "deploy/systemd/upload.conf.example")
+            print("Preparing HTTPS upload for", args.host, "to", args.origin)
+            token = prompt_token()
+            configure_upload(old, new, token, dropin)
+            print("Upload configured. Collector and timer remain stopped; no network request performed.")
+            return
+        if args.origin is not None or args.previous_host is not None:
+            raise ValueError("Upload options require --configure-upload")
         if args.install:
             preflight()
         files = plan(args.host)
