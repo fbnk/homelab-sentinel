@@ -16,6 +16,8 @@ Choose Live preview to inspect the data. To place it on the home screen, add a S
 
 ## Display semantics
 
+The bottom-right clock shows the time of the last successful API response (local device time), not the collector heartbeat timestamp. The snapshot age is shown separately. Demo mode displays its synthetic response time.
+
 - CPU/RAM display current values alongside independent, locally scaled 24-hour history; missing values are gaps, missing history is not fabricated. SSD is storage usage.
 - Fresh heartbeat is not proof of service health; reported failed checks are flagged and unknown checks are not green. Stale snapshots retain their last readings with subdued colors and a stale label. A failed API fetch does not display a cached healthy state.
 - The large single-host view lists up to eight container/target checks (failures first) and a count of the remainder; the target and container counters count reported checks, not necessarily running containers across the whole system.
@@ -24,7 +26,7 @@ Choose Live preview to inspect the data. To place it on the home screen, add a S
 
 ## Preview limitations
 
-The first host accent is configurable; the second defaults to amber. Per-host customization, hardware labels and custom service aliases are not yet exposed. English is the default, with German display labels as an option; setup menus remain English. System fonts only; no bundled font or third-party assets. The original widgets remain separate. Node tests use mocked Scriptable APIs and cannot establish actual iOS typography, fit, refresh or networking behavior.
+The first host accent is configurable; the second defaults to amber. Per-host customization, hardware labels and custom service aliases are not yet exposed. English is the default, with German display labels as an option; setup menus remain English. Host wordmarks use local vector outlines derived from the default regular instance of Orbitron (SIL OFL 1.1); the full upstream copyright and license are embedded next to the outline data in the standalone script. Source: google/fonts, ofl/orbitron/Orbitron[wght].ttf, blob 1fc54ce7116a6ec549f37358466bcc92f9a72c33. No runtime font download or installation. Long host identifiers or unavailable drawing APIs fall back to the system font. Other text uses system fonts. The original widgets remain separate. Node tests use mocked Scriptable APIs and cannot establish actual iOS typography, fit, refresh or networking behavior.
 
 Run from repository root:
 
