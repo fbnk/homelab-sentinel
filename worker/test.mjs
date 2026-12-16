@@ -72,6 +72,24 @@ test("strict schema, types, host identity and unknown fields",async()=>{
     {...snapshot(),history:{cpu:[[now,1]],ram:[]}}])
     assert.equal((await upload(env,"node-a",one,data)).status,400);
 });
+test("version compatibility: legacy, stable and numbered prerelease snapshots",async()=>{
+  const env=environment();
+  const versions=["0.1.0.dev5","0.1.0.dev7","0.1.0-alpha.1","0.1.0-beta.2","0.1.0-rc.3","1.0.0"];
+  for(const [i,agent_version] of versions.entries()){
+    const data={...snapshot(),agent_version,generated_at:now+i};
+    assert.equal((await upload(env,"node-a",one,data,now+i)).status,204);
+    const body=await (await status(env,now+i)).json();
+    assert.equal(body.hosts["node-a"].data.agent_version,agent_version);
+  }
+});
+test("version compatibility: reject malformed and oversized version labels",async()=>{
+  const env=environment();
+  for(const agent_version of ["0.1","v0.1.0-alpha.1","0.1.0-alpha","0.1.0-alpha.01",
+    "0.1.0-alpha.-1","0.1.0-alpha.1 extra","0.1.0-alpha.1\n","0.1.0-alpha."+"1".repeat(40),null]){
+    assert.equal((await upload(env,"node-a",one,{...snapshot(),agent_version})).status,400);
+  }
+  assert.equal(env.store.size,0);
+});
 test("history and recovery wire format",()=>{
   const data=snapshot();
   const end=Math.floor(now/1800)*1800;

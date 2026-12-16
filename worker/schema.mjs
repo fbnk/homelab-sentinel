@@ -5,7 +5,8 @@ export const MAX_UPLOAD_AGE = 300;
 export const FUTURE_SKEW = 30;
 const identifier = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const containerName = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
-const version = /^[0-9]+\.[0-9]+\.[0-9]+(?:\.[A-Za-z0-9]+)?$/;
+// Preserve historical development versions and accept numbered release prereleases.
+const version = /^[0-9]+\.[0-9]+\.[0-9]+(?:(?:\.[A-Za-z0-9]+)|(?:-(?:alpha|beta|rc)\.(?:0|[1-9][0-9]*)))?$/;
 export const isHost = x => typeof x === "string" && identifier.test(x);
 export const object = x => x !== null && typeof x === "object" && !Array.isArray(x);
 const exact = (x, keys) => object(x) && Object.keys(x).length === keys.length &&

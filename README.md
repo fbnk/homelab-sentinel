@@ -4,9 +4,69 @@ Your homelab. At a glance.
 
 Lightweight, privacy-first infrastructure monitoring for self-hosters. Start with one Linux server and grow with your homelab. Optional external heartbeat monitoring, Pushover notifications and read-only iOS widgets use your own Cloudflare account. No second local server or inbound port forwarding is required for the default setup. Remote monitoring sends selected metrics and check results to Cloudflare; notification messages include host identifiers and incident categories.
 
-## Development preview: installation and hardening (0.1.0.dev7)
+## 0.1.0-alpha.1 | First public alpha candidate
 
-Python 3.11+ and the standard library only for the agent; Node.js 22+ for Worker tests. This is a private development preview, not a production replacement.
+Python 3.11+ and the standard library only for the agent; Node.js 22+ for Worker tests. This is an early alpha, not a production replacement. Ubuntu 24.04 with systemd is the initial tested Linux installation target.
+
+[![Homelab Sentinel: five genuine iOS demo widget layouts with synthetic single-host and dual-host data](docs/images/widget-showcase.png)](widget/README.md#widget-gallery)
+
+*Actual Scriptable demo previews, cropped and arranged for presentation. All displayed monitoring data are synthetic.*
+
+## At a glance
+
+| Local monitoring | Remote monitoring | Mobile access |
+| --- | --- | --- |
+| CPU, RAM, storage and uptime | Heartbeats and stale-host detection | Small, Medium and Large iOS widgets |
+| Optional Docker, DNS and TCP checks | Authenticated status API | Single-host and multi-host views |
+| Optional metrics history and recovery observations | Optional Pushover incident and recovery alerts | Read-only connection and offline demos |
+
+Start small: one Linux host, no cloud account and no credentials. Add remote access and notifications only when you need them.
+
+## Widget showcase
+
+The standalone Scriptable widget offers single-host and multi-host demos with synthetic data. Try all three widget sizes without installing the collector or creating a Cloudflare account. See the [full-size screenshot gallery](widget/README.md#widget-gallery) and [widget demo guide](widget/README.md#try-without-any-server).
+
+## How it works
+
+```mermaid
+flowchart LR
+    subgraph HOME["Your homelab"]
+        direction TB
+        A["Linux host · Python collector"]
+        B["Optional local checks / providers"]
+        C["Optional second host"]
+        B --> A
+    end
+    subgraph CLOUD["Your Cloudflare account · optional"]
+        direction TB
+        W["Worker · authenticated status API"]
+        K[("KV · snapshots")]
+        D["Optional scheduled alert coordinator"]
+        W <-->|"Read / store"| K
+        D -->|"Read status"| W
+    end
+    subgraph MOBILE["Your devices"]
+        direction TB
+        I["Scriptable · read-only iOS widget"]
+        P["Pushover · optional alerts"]
+    end
+    A -->|"Outbound HTTPS · write token"| W
+    C -->|"Outbound HTTPS · own write token"| W
+    I -->|"HTTPS GET · separate read token"| W
+    D -->|"Incident / recovery notification"| P
+```
+
+Local-only mode stops at the collector; no status leaves your host. In remote mode the collector sends selected metrics and check results, not raw logs. The remote API does not provide commands or control of your servers. The optional helper has privileged local access, including root-equivalent Docker access when configured. See the [security review](docs/alpha-security-review.md) for trust boundaries and limitations.
+
+## Release scope and roadmap
+
+**Available in this alpha:** local collection, optional metrics providers and health checks, managed systemd installation and uninstall, authenticated remote snapshots, optional scheduled alerts and the Scriptable widget with offline demos.
+
+**Potential next improvements:** configuration-preserving reinstall and layout migration, more widget customization, broader Linux compatibility and expanded live validation of optional integrations and notification persistence. These are development directions, not release commitments or dates.
+
+### Quick start
+
+Start with a [local-only dry run](#run). No cloud account, Docker or second host is needed. See the [installation guide](deploy/README.md) for managed systemd setup, then optionally configure the [remote status API](worker/README.md) and [iOS widget](widget/README.md). You can also try the widget demos without a server.
 
 ### Run
 
@@ -74,10 +134,14 @@ node --test worker/test.mjs
 
 true = observed healthy/present, false = observed failed/absent, null = unavailable, indeterminate or skipped. Disabled checks are omitted. TCP reachability does not imply application health. DNS checks only test whether an IPv4 answer is returned.
 
+### License and security
+
+Application code: [MIT](LICENSE). Embedded wordmark outlines: SIL OFL 1.1; see [third-party notices](THIRD_PARTY_NOTICES.md). Please follow [SECURITY.md](SECURITY.md) for vulnerability reports and [CONTRIBUTING.md](CONTRIBUTING.md) for contributions.
+
 ### Development & maintenance
 
 Founded and maintained by [fbnk](https://github.com/fbnk). Development is AI-assisted using ChatGPT for architecture, implementation, testing, security review and documentation. The human maintainer is responsible for technical decisions, code quality, security and releases.
 
-### Not implemented in this snapshot
+### Alpha limitations
 
-Complete state/layout migration tooling, automatic reinstall with retained configuration, crash-durable rollback, adding helper units to an existing installation, and final public release/security review. The development preview has been exercised against isolated Cloudflare resources and iOS previews with synthetic data; long-duration notification deduplication, runtime restart persistence, multi-host live widget rendering and actual home-screen refresh remain to be verified. Recovery monitoring cannot yet distinguish disabled optional checks from missing observations; an active incident may remain open until all recovery fields report OK. Do not deploy in place of an existing collector. Application licensing and full provenance review remain pending; do not publish this preview.
+Complete state/layout migration tooling, automatic reinstall with retained configuration, crash-durable rollback, adding helper units to an existing installation, and additional independent security testing. The development preview has been exercised against isolated Cloudflare resources and iOS previews with synthetic data; long-duration notification deduplication, runtime restart persistence, multi-host live widget rendering and actual home-screen refresh remain to be verified. Recovery monitoring cannot yet distinguish disabled optional checks from missing observations; an active incident may remain open until all recovery fields report OK. Do not deploy in place of an existing collector. See [the security review](docs/alpha-security-review.md) for residual risks and [release notes](CHANGELOG.md) for the scope of this alpha.

@@ -373,6 +373,58 @@ class InstallTests(unittest.TestCase):
                 installer.check_stopped_units(files, units=units, runner=runner)
 
 
+    def test_upload_preflight_checks_optional_helper_and_inventory(self):
+        for with_helper in (False, True):
+            with self.subTest(with_helper=with_helper):
+                expected = {installer.UNITS / n: b"unit" for n in installer.unit_names(with_helper)}
+                def exists(path):
+                    return path == installer.APP / installer.MANIFEST_NAME or (
+                        with_helper and path == installer.UNITS / installer.HELPER_SERVICE)
+                def contents(path):
+                    return (installer.config_bytes("test-host") if path == installer.ETC / "agent.toml"
+                            else b"inventory")
+                with patch.object(installer.sys, "platform", "linux"), \
+                     patch.object(installer.os, "geteuid", return_value=0), \
+                     patch.object(Path, "read_text", return_value="systemd"), \
+                     patch.object(installer.os.path, "lexists", side_effect=exists), \
+                     patch.object(installer, "trusted_directory"), \
+                     patch.object(installer, "trusted_file"), \
+                     patch.object(installer, "source_bytes", side_effect=contents), \
+                     patch.object(installer, "reviewed_files", return_value=expected) as review, \
+                     patch.object(installer, "compare_reviewed") as compare, \
+                     patch.object(installer, "verified_inventory", return_value=expected) as inventory, \
+                     patch.object(installer, "absent"), \
+                     patch.object(installer, "check_stopped_units") as stopped:
+                    installer.upload_preflight("test-host")
+                    review.assert_called_once_with(with_helper=with_helper, with_upload=False)
+                    compare.assert_called_once_with(expected)
+                    stopped.assert_called_once_with(expected)
+                    stopped.side_effect = ValueError("Stop helper")
+                    with self.assertRaisesRegex(ValueError, "Stop helper"):
+                        installer.upload_preflight("test-host")
+                    inventory.return_value = {}
+                    with self.assertRaisesRegex(ValueError, "manifest differs"):
+                        installer.upload_preflight("test-host")
+
+    def test_stopped_unit_checks_refuse_running_helper(self):
+        with tempfile.TemporaryDirectory() as temp:
+            units = Path(temp)
+            files = {units / n: b"unit" for n in installer.unit_names(True)}
+            for path, content in files.items():
+                path.write_bytes(content)
+            def runner(*args, **kwargs):
+                key = args[3]
+                if key == "UnitPath":
+                    return SimpleNamespace(stdout=str(units))
+                name = args[-1]
+                props = {"LoadState": "loaded", "FragmentPath": str(units / name),
+                         "DropInPaths": "", "NeedDaemonReload": "no",
+                         "ActiveState": "active" if name == installer.HELPER_SERVICE else "inactive",
+                         "UnitFileState": "disabled" if name.endswith(".timer") else "static"}
+                return SimpleNamespace(stdout=props[key])
+            with self.assertRaisesRegex(ValueError, "Stop unit.*helper"):
+                installer.check_stopped_units(files, units=units, runner=runner)
+
     def update_fixture(self, root):
         app, etc, units, old = self.adoption_fixture(root)
         raw = installer.manifest_bytes(old, app=app, units=units)
