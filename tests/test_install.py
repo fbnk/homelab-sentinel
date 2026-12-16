@@ -472,3 +472,117 @@ class InstallTests(unittest.TestCase):
                                                   check_units=reject)
             for path, data in old.items():
                 self.assertEqual(path.read_bytes(), data)
+
+
+    def uninstall_fixture(self, root):
+        app, etc, units, raw, old, new = self.update_fixture(root)
+        runtime = root / "runtime"
+        runtime.mkdir()
+        (runtime / "containers.json").write_bytes(b'{"schema_version":1}')
+        for name in (installer.HELPER_SERVICE, installer.HELPER_TIMER):
+            path = units / name
+            old[path] = b"# helper"
+            path.write_bytes(old[path])
+        dropin = units / (installer.SERVICE + ".d") / "10-upload.conf"
+        dropin.parent.mkdir()
+        old[dropin] = b"# upload"
+        dropin.write_bytes(old[dropin])
+        raw = installer.manifest_bytes(old, app=app, units=units)
+        (app / installer.MANIFEST_NAME).write_bytes(raw)
+        (etc / "unrelated.txt").write_bytes(b"keep")
+        return app, etc, units, runtime, raw, old
+
+    def test_uninstall_plan_and_success_preserve_user_data(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, etc, units, runtime, raw, old = self.uninstall_fixture(Path(temp))
+            unrelated = units / "unrelated.service"
+            unrelated.write_bytes(b"keep")
+            calls = []
+            with patch.object(installer, "trusted_directory"), \
+                 patch.object(installer, "trusted_file"), \
+                 patch.object(installer, "require_removal_mode"):
+                files, dirs = installer.removal_plan(raw, old, app=app, units=units, runtime=runtime)
+                self.assertEqual(len(files), len(old) + 2)
+                self.assertTrue(app.exists())
+                self.assertTrue(runtime.exists())
+                self.assertFalse(any(p.is_relative_to(etc) for p in [*files, *dirs]))
+                count = installer.uninstall_installation(raw, old, app=app, units=units,
+                    runtime=runtime, runner=lambda *args: calls.append(args),
+                    check_units=lambda *args, **kw: None)
+            self.assertEqual(count, len(old) + 2)
+            self.assertFalse(app.exists())
+            self.assertFalse(runtime.exists())
+            self.assertEqual(list(units.iterdir()), [unrelated])
+            self.assertEqual((etc / "agent.toml").read_bytes(), b"keep config")
+            self.assertEqual((etc / "write-token").read_bytes(), b"keep secret")
+            self.assertEqual((etc / "write-token").stat().st_mode & 0o777, 0o600)
+            self.assertEqual((etc / "unrelated.txt").read_bytes(), b"keep")
+            self.assertEqual(calls, [(installer.SYSTEMCTL, "daemon-reload")])
+
+    def test_uninstall_rolls_back_reload_or_manager_failure(self):
+        for failure in ("reload", "manager"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as temp:
+                app, etc, units, runtime, raw, old = self.uninstall_fixture(Path(temp))
+                calls = []
+                def runner(*args):
+                    calls.append(args)
+                    if failure == "reload" and len(calls) == 1:
+                        raise ValueError("reload failed")
+                def check(files, **kwargs):
+                    if failure == "manager" and not files:
+                        raise ValueError("manager failed")
+                with patch.object(installer, "trusted_directory"), \
+                     patch.object(installer, "trusted_file"), \
+                     patch.object(installer, "require_removal_mode"):
+                    with self.assertRaisesRegex(ValueError, "failed"):
+                        installer.uninstall_installation(raw, old, app=app, units=units,
+                            runtime=runtime, runner=runner, check_units=check)
+                for path, data in old.items():
+                    self.assertEqual(path.read_bytes(), data)
+                self.assertEqual((app / installer.MANIFEST_NAME).read_bytes(), raw)
+                self.assertEqual((runtime / "containers.json").read_bytes(), b'{"schema_version":1}')
+                self.assertEqual((etc / "write-token").read_bytes(), b"keep secret")
+                self.assertEqual(calls[-1], (installer.SYSTEMCTL, "daemon-reload"))
+
+    def test_uninstall_refuses_unknown_entries_or_changed_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, etc, units, runtime, raw, old = self.uninstall_fixture(Path(temp))
+            with patch.object(installer, "trusted_directory"), \
+                 patch.object(installer, "trusted_file"), \
+                 patch.object(installer, "require_removal_mode"):
+                for directory in (app, runtime, units / (installer.SERVICE + ".d")):
+                    extra = directory / "unknown"
+                    extra.write_bytes(b"keep")
+                    with self.assertRaises(ValueError):
+                        installer.removal_plan(raw, old, app=app, units=units, runtime=runtime)
+                    self.assertEqual(extra.read_bytes(), b"keep")
+                    extra.unlink()
+                path = app / "sentinel/__init__.py"
+                path.write_bytes(b"changed")
+                with self.assertRaisesRegex(ValueError, "differs"):
+                    installer.removal_plan(raw, old, app=app, units=units, runtime=runtime)
+            self.assertEqual((app / installer.MANIFEST_NAME).read_bytes(), raw)
+
+    def test_uninstall_refuses_active_units(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, etc, units, runtime, raw, old = self.uninstall_fixture(Path(temp))
+            def reject(*args, **kw):
+                raise ValueError("Stop unit")
+            with patch.object(installer, "trusted_directory"), \
+                 patch.object(installer, "trusted_file"), \
+                 patch.object(installer, "require_removal_mode"):
+                with self.assertRaisesRegex(ValueError, "Stop unit"):
+                    installer.uninstall_installation(raw, old, app=app, units=units,
+                        runtime=runtime, check_units=reject)
+            for path, data in old.items():
+                self.assertEqual(path.read_bytes(), data)
+
+    def test_uninstall_refuses_unmanaged_runtime(self):
+        with tempfile.TemporaryDirectory() as temp:
+            app, etc, units, raw, old, new = self.update_fixture(Path(temp))
+            runtime = Path(temp) / "runtime"
+            runtime.mkdir()
+            with patch.object(installer, "trusted_directory"), patch.object(installer, "trusted_file"):
+                with self.assertRaisesRegex(ValueError, "Unexpected helper runtime"):
+                    installer.removal_plan(raw, old, app=app, units=units, runtime=runtime)
+            self.assertTrue(runtime.exists())
