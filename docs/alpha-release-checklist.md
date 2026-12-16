@@ -14,12 +14,13 @@ Target: v0.1.0-alpha.1. Keep the repository private until the maintainer explici
 - [x] Maintainer confirmed MIT and Copyright (c) 2026 fbnk. LICENSE, THIRD_PARTY_NOTICES.md and separate OFL notice added; original embedded notice retained.
 - [x] Verify upstream font and license blob identities, compare both retained OFL notices with upstream, and review reserved font name usage. Standalone widget includes MIT notice for application code. Exact contour regeneration has not been independently repeated.
 - [x] Historical privacy scan of available Git objects, seven PR refs and 176 CI attempts; credential and email candidates classified. Maintainer accepts first-name visibility. No critical findings for the tested patterns.
-- [ ] Final delta privacy scan and remaining repository publication surfaces (settings, releases, wiki/discussions if enabled, attachments and metadata). Git ignore rules are not evidence of clean history.
+- [x] Delta privacy scan through d34570f: 21 commits, 21 blobs, 207 CI attempts; one synthetic test fixture match, no critical findings or listed artifacts. Maintainer confirmed wiki and projects empty; releases/tags absent, discussions/pages disabled at inspection.
+- [ ] Review final documentation/assets and remaining metadata/attachments, then scan final release delta. Git ignore rules are not evidence of clean history.
 - [ ] Resolve any sensitive findings before changing visibility; revoke or rotate exposed credentials as necessary. Do not copy secret values into a report.
 - [x] Maintainer confirmed original scripts were developed jointly with AI assistance; application imports, tracked inventory and external CI action licenses reviewed. Dependency and provenance scope recorded in THIRD_PARTY_NOTICES.md. No independent originality or transitive dependency audit claimed.
 - [x] Internal trust-boundary review documented in [alpha-security-review.md](alpha-security-review.md); revised upload preflight passed offline and target regression tests. No independent penetration test claimed.
 - [x] Add security reporting instructions, contribution guidance, release notes, and beginner-oriented setup with local-only defaults.
-- [ ] Review public-facing documentation and links before visibility change; enable and verify private vulnerability reporting immediately after making the repository public (feature for public repositories).
+- [ ] Complete and review public-facing README showcase, authentic offline demo screenshots, architecture diagram and links before visibility change; enable and verify private vulnerability reporting immediately after making the repository public (feature for public repositories).
 - [x] Align agent/widget version metadata and documentation to 0.1.0-alpha.1; preserve legacy Worker version support and add version-contract regression tests.
 - [x] Alpha version contract validated with real HTTPS upload and authenticated readback, plus backward compatibility regression tests.
 - [ ] Verify release tag target and artifact contents.
