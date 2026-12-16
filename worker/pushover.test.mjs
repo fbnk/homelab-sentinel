@@ -12,7 +12,7 @@ test("Pushover: fixed HTTPS endpoint, form credentials, bounded message and norm
     calls++;
     assert.equal(url,"https://api.pushover.net/1/messages.json");
     assert.equal(options.method,"POST");
-    assert.equal(options.redirect,"error");
+    assert.equal(options.redirect,"manual");
     assert.equal(options.body.get("token"),env.PUSHOVER_APP_TOKEN);
     assert.equal(options.body.get("user"),env.PUSHOVER_USER_KEY);
     assert.equal(options.body.get("priority"),"0");
@@ -44,6 +44,7 @@ test("Pushover: only HTTP 200 and numeric status 1 count as acceptance",async()=
   for(const [response,code,retryable] of [
     [Response.json({status:0,errors:["secret"]}),"rejected",false],
     [Response.json({status:"1"}),"rejected",false],
+    [new Response(null,{status:302,headers:{Location:"https://other.invalid"}}),"http_302",false],
     [new Response("bad",{status:429}),"http_429",false],
     [new Response("bad",{status:503}),"http_503",true],
     [new Response("x".repeat(9000)),"invalid_ack",false],
@@ -58,4 +59,15 @@ test("Pushover: ambiguous network error is sanitized and never automatically ret
   const result=await sendPushover(env,events,async()=>{calls++;throw Error("private diagnostic");});
   assert.equal(calls,1);
   assert.deepEqual(result,{accepted:false,retryable:false,code:"unconfirmed"});
+});
+
+test("Pushover: redirect response is rejected without another request",async()=>{
+  let calls=0;
+  const result=await sendPushover(env,events,async(_url,options)=>{
+    calls++;
+    assert.equal(options.redirect,"manual");
+    return new Response(null,{status:307,headers:{Location:"https://other.invalid"}});
+  });
+  assert.equal(calls,1);
+  assert.deepEqual(result,{accepted:false,retryable:false,code:"http_307"});
 });
