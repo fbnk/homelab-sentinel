@@ -1,0 +1,30 @@
+# Optional isolated notification preview. Never copy into a production Worker.
+# Start with alerts disabled and no cron, then explicitly enable after review.
+name = "homelab-sentinel-notification-preview"
+main = "notifications-entry.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = true
+preview_urls = false
+
+[vars]
+DNS_HOSTS = '[]'
+ALERTS_ENABLED = "false"
+
+[[kv_namespaces]]
+binding = "STATUS_KV"
+id = "REPLACE_WITH_SEPARATE_TEST_NAMESPACE_ID"
+
+[[durable_objects.bindings]]
+name = "ALERT_COORDINATOR"
+class_name = "AlertCoordinator"
+
+[[migrations]]
+tag = "alerts-v1"
+new_sqlite_classes = ["AlertCoordinator"]
+
+# Set READ_TOKEN, WRITE_TOKENS, PUSHOVER_APP_TOKEN, PUSHOVER_USER_KEY
+# as encrypted Worker secrets. Never put them into this file.
+# After confirming fresh test snapshots and reviewing costs, add:
+# [triggers]
+# crons = ["* * * * *"]
+# and change ALERTS_ENABLED to "true". Disable both to stop alert processing.
