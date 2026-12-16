@@ -10,7 +10,7 @@ def main():
     parser = argparse.ArgumentParser(description="Homelab Sentinel core preview")
     parser.add_argument("--config", required=True, type=Path)
     parser.add_argument("--dry-run", required=True, action="store_true", help="Print only; never upload")
-    parser.add_argument("--local-only", action="store_true", help="Skip DNS and TCP probes")
+    parser.add_argument("--local-only", action="store_true", help="Skip network providers and DNS/TCP probes")
     args = parser.parse_args()
     if not sys.platform.startswith("linux"):
         parser.error("The collector requires Linux. Unit tests can run on macOS.")

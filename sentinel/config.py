@@ -4,6 +4,10 @@ from dataclasses import dataclass
 from pathlib import Path
 import ipaddress
 import re
+from urllib.parse import urlsplit
+
+CPU_QUERY = '100 * (1 - avg by (instance) (rate(node_cpu_seconds_total{job="node",mode="idle"}[5m])))'
+RAM_QUERY = '100 * (1 - node_memory_MemAvailable_bytes{job="node"} / node_memory_MemTotal_bytes{job="node"})'
 
 
 @dataclass(frozen=True)
@@ -18,6 +22,12 @@ class Config:
     nfs_mounts: tuple[str, ...] = ()
     tcp_host: str | None = None
     tcp_ports: tuple[int, ...] = ()
+    prometheus_enabled: bool = False
+    prometheus_url: str = "http://127.0.0.1:9090"
+    prometheus_cpu_query: str = CPU_QUERY
+    prometheus_ram_query: str = RAM_QUERY
+    sysstat_enabled: bool = False
+    sysstat_directory: str = "/var/log/sysstat"
 
 
 def load_config(path: Path) -> Config:
@@ -25,7 +35,9 @@ def load_config(path: Path) -> Config:
         raw = tomllib.load(f)
     sections = {"agent": {"name"}, "system": {"cpu_sample_seconds", "disk_path"},
                 "dns": {"enabled", "server", "name", "vip"},
-                "storage": {"nfs_mounts", "tcp_host", "tcp_ports"}}
+                "storage": {"nfs_mounts", "tcp_host", "tcp_ports"},
+                "prometheus": {"enabled", "url", "cpu_query", "ram_query"},
+                "sysstat": {"enabled", "directory"}}
     for key, value in raw.items():
         if key not in sections or not isinstance(value, dict) or set(value) - sections[key]:
             raise ValueError(f"Invalid configuration section or key: {key}")
@@ -65,4 +77,26 @@ def load_config(path: Path) -> Config:
         raise ValueError("storage.tcp_ports must contain valid port numbers")
     if bool(host) != bool(ports):
         raise ValueError("Configure both storage.tcp_host and storage.tcp_ports, or neither")
-    return Config(name, float(seconds), disk, enabled, server, domain, vip, tuple(mounts), host, tuple(ports))
+    p, h = raw.get("prometheus", {}), raw.get("sysstat", {})
+    prometheus_enabled = p.get("enabled", False)
+    sysstat_enabled = h.get("enabled", False)
+    if type(prometheus_enabled) is not bool or type(sysstat_enabled) is not bool:
+        raise ValueError("Provider enabled flags must be boolean")
+    url = p.get("url", "http://127.0.0.1:9090")
+    if not isinstance(url, str) or any(c.isspace() or ord(c) < 32 for c in url):
+        raise ValueError("Invalid Prometheus URL")
+    parts = urlsplit(url)
+    if (parts.scheme not in ("http", "https") or not parts.hostname
+            or parts.username is not None or parts.password is not None
+            or parts.query or parts.fragment):
+        raise ValueError("Prometheus URL must be HTTP(S), without credentials, query or fragment")
+    if parts.port == 0:
+        raise ValueError("Invalid Prometheus port")
+    cpu_query, ram_query = p.get("cpu_query", CPU_QUERY), p.get("ram_query", RAM_QUERY)
+    if not all(isinstance(q, str) and 0 < len(q.strip()) <= 4096 for q in (cpu_query, ram_query)):
+        raise ValueError("Provider queries must be non-empty strings of at most 4096 characters")
+    directory = h.get("directory", "/var/log/sysstat")
+    if not isinstance(directory, str) or not Path(directory).is_absolute():
+        raise ValueError("sysstat.directory must be absolute")
+    return Config(name, float(seconds), disk, enabled, server, domain, vip, tuple(mounts), host, tuple(ports),
+                  prometheus_enabled, url.rstrip("/"), cpu_query, ram_query, sysstat_enabled, directory)
