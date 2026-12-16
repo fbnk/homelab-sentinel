@@ -212,13 +212,23 @@ def trusted_file(path):
 def upload_preflight(previous_host):
     if sys.platform != "linux" or os.geteuid() != 0:
         raise ValueError("Configuration requires Linux and root")
-    for p in (SOURCE, SOURCE / "deploy", SOURCE / "deploy/systemd",
+    for p in (SOURCE, SOURCE / "deploy", SOURCE / "deploy/systemd", SOURCE / "sentinel",
               APP, APP / "sentinel", ETC, UNITS):
         trusted_directory(p)
     for p in (Path(__file__), SOURCE / "deploy/systemd/upload.conf.example",
               ETC / "agent.toml", UNITS / SERVICE, UNITS / TIMER):
         trusted_file(p)
+    expected = sorted((SOURCE / "sentinel").glob("*.py"))
+    if {p.name for p in (APP / "sentinel").iterdir()} != {p.name for p in expected}:
+        raise ValueError("Installed package differs from reviewed source")
+    for p in expected:
+        installed = APP / "sentinel" / p.name
+        trusted_file(p)
+        trusted_file(installed)
+        if source_bytes(p) != source_bytes(installed):
+            raise ValueError("Installed package differs from reviewed source")
     for name in (SERVICE, TIMER):
+        trusted_file(SOURCE / "deploy/systemd" / name)
         if source_bytes(UNITS / name) != source_bytes(SOURCE / "deploy/systemd" / name):
             raise ValueError("Installed unit differs from reviewed template")
         if run(SYSTEMCTL, "show", "-p", "FragmentPath", "--value", name, capture=True).stdout.strip() != str(UNITS / name):
