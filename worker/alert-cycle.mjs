@@ -30,22 +30,28 @@ function validState(saved, status, members, now) {
   });
 }
 
-export async function runAlertCycle({env,storage,status,members=[],now,deliver=sendPushover}) {
+export async function runAlertCycle({env,storage,status,members=[],now,deliver=sendPushover,diagnostic=()=>{}}) {
   if (env.ALERTS_ENABLED !== "true") return {code:"disabled",count:0};
+  diagnostic("credentials_check");
   pushoverSettings(env);
   if (!stamp(now)) throw Error("Invalid alert clock");
   const dnsMembers=[...members].sort();
+  diagnostic("state_read");
   const saved=await storage.get(STATE_KEY);
   if (saved!==undefined && !validState(saved,status,dnsMembers,now))
     throw Error("Invalid alert state or changed host configuration");
   if (saved && now-saved.lastCycle<60) return {code:"interval",count:0};
+  diagnostic("state_valid");
   const {state,events}=advanceAlerts(saved?.rows??{},status,dnsMembers);
   // Persist before making the external call. This is intentionally not an
   // exactly-once outbox: a crash here can lose a notification.
+  diagnostic("state_write");
   await storage.put(STATE_KEY,{
     version:1,signature:signature(status,dnsMembers),lastCycle:now,rows:state
   });
   if (!events.length) return {code:"quiet",count:0};
+  diagnostic("delivery_start");
   const result=await deliver(env,events);
+  diagnostic(/^(accepted|rejected|unconfirmed|invalid_ack|http_[1-5][0-9]{2})$/.test(result.code??"") ? "delivery_"+result.code : "delivery_unknown");
   return {code:result.accepted?"accepted":"delivery_failed",count:events.length};
 }
