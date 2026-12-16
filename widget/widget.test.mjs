@@ -7,7 +7,7 @@ import vm from "node:vm";
 
 const source=readFileSync(new URL("./Homelab-Sentinel.js",import.meta.url),"utf8");
 assert.match(source,/\nawait main\(\);\s*$/);
-function context(extra={}){
+function context(extra={},outlines=false){
   const tree=()=>({
     children:[],addText(value){const t={value};this.children.push(t);return t;},
     addStack(){const t=tree();this.children.push(t);return t;},
@@ -18,13 +18,13 @@ function context(extra={}){
   const ctx=vm.createContext({
     ListWidget:function(){return tree();},
     Color:function(value){this.value=value;},Size:function(w,h){this.width=w;this.height=h;},
-    Point:function(){},Rect:function(){},Path:function(){this.move=noop;this.addLine=noop;},
+    Point:function(){},Rect:function(){},Path:function(){this.move=noop;this.addLine=noop;if(outlines){this.addQuadCurve=noop;this.closeSubpath=noop;}},
     DrawContext:function(){for(const k of ["setStrokeColor","setLineWidth","setFillColor",
-      "addPath","strokePath","fillEllipse","fillRect"])this[k]=noop;this.getImage=()=>({});},
+      "addPath","strokePath","fillEllipse","fillRect"])this[k]=noop;if(outlines)this.fillPath=noop;this.getImage=()=>({});},
     Font:{systemFont:noop,semiboldSystemFont:noop},...extra
   });
   vm.runInContext(source.replace(/\nawait main\(\);\s*$/,"")+
-    "\nglobalThis.api={origin,settings,model,counts,health,graphPoints,render,demoModel,fetchModel};",ctx);
+    "\nglobalThis.api={origin,settings,model,counts,health,graphPoints,render,demoModel,fetchModel,wordmark,clockTime,WORDMARK_GLYPHS};",ctx);
   return ctx.api;
 }
 const p={color:"#00FFFF",lang:"en"};
@@ -103,4 +103,31 @@ test("widget: GET only, TLS required, redirects blocked, non-200 fails",async()=
   assert.equal(request.onRedirect(),null);assert.equal(request.headers.Authorization,"Bearer "+prefs.token);
   const b=context({Request:function(){this.response={statusCode:401};this.loadString=async()=>"";}});
   await assert.rejects(b.fetchModel(prefs),/API unavailable/);
+});
+
+test("widget: successful API update time appears in both layouts and all sizes",()=>{
+  const a=context();
+  for(const multi of [false,true])for(const family of ["small","medium","large"]){
+    const m=a.demoModel(multi);
+    const t=texts(a.render(m,family,p,"",true));
+    assert.ok(t.includes(a.clockTime(m.at)));
+  }
+  assert.match(a.clockTime(now),/^\d{2}:\d{2}:\d{2}$/);
+});
+test("widget: local wordmark covers host identifier alphabet and has native fallback",()=>{
+  const a=context({},true),m=a.demoModel(false);
+  assert.equal(Object.keys(a.WORDMARK_GLYPHS).length,65);
+  const w=a.render(m,"large",p);
+  assert.ok(!texts(w).includes("node-a"),"short host is rendered as outline image");
+  m.hosts[0].name="a-very-long-hostname-that-must-fall-back";
+  assert.ok(texts(a.render(m,"large",p)).includes(m.hosts[0].name));
+});
+test("widget: service rows retain fixed columns and a trailing cell spacer",()=>{
+  const a=context(),m=a.demoModel(false);
+  const w=a.render(m,"large",p);
+  const flatten=n=>[n,...(n.children||[]).flatMap(flatten)];
+  const cells=flatten(w).filter(n=>n.size?.width===130&&n.size?.height===15);
+  assert.equal(cells.length,6);
+  assert.ok(cells.every(n=>n.children[0].value==="●"));
+  assert.ok(texts(w).includes("http (check)"));
 });
