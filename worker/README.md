@@ -48,3 +48,15 @@ Alerts require explicit ALERTS_ENABLED = "true", the ALERT_COORDINATOR binding a
 The coordinator persists incident transitions before attempting delivery, favoring fewer duplicate pushes over delivery guarantees. A crash or failed/ambiguous request can lose an alert; no automatic resend is attempted. A later recovery can therefore arrive without an earlier alert. Non-successful sends fail the scheduled invocation without exposing secrets or provider bodies. The status API's underlying KV snapshots remain eventually consistent; this is not an authoritative or exactly-once alerting service. Do not rely on it as the sole source of critical alerts.
 
 Disable alerts before changing host membership or DNS group configuration. A mismatched or malformed saved state fails closed; do not silently reset it. State migration/reset tooling and optional recovery-field policy are pending review. Alerting is category-level, not per-container. To stop notification processing set ALERTS_ENABLED to false and remove the cron trigger while retaining the Durable Object binding and migration history. No scheduled runtime integration has been validated yet. Offline tests mock persistence and delivery.
+
+### Single-host first
+
+One Linux server is sufficient. Configure WRITE_TOKENS with one host and DNS_HOSTS = '[]'. DNS redundancy and additional hosts are optional. A single host can report metrics, services and heartbeats; a second local server is not required for external heartbeat alerts.
+
+### Opt-in diagnostics
+
+ALERT_DIAGNOSTICS = "true" emits fixed stage names and HTTP status codes, never tokens, provider response bodies or snapshots. When alerts are disabled and a cron exists, it performs a read-only probe of the status API, Pushover credential format and Durable Object storage. The probe does not send notifications or advance state. Configure Workers Logs if needed; disable invocation logging and traces to minimize metadata collection. Disable diagnostics and remove cron when finished.
+
+ALERT_STATE_INSTANCE is optional (default sentinel-alerts-v1). Changing it explicitly selects a different persistent incident history; use a distinct name for isolated test configurations. Never change it automatically on errors or to conceal previous incidents. The original state is not deleted. Changing the host configuration under the same instance still fails closed.
+
+The Pushover adapter uses manual redirect handling for compatibility with older Workers compatibility dates; any non-200 response is rejected, and no redirect is followed.
