@@ -1,0 +1,16 @@
+# Experimental only. Use a disposable database in staging; no KV fallback.
+name = "homelab-sentinel-status-d1-experiment"
+main = "index.mjs"
+compatibility_date = "2026-01-01"
+workers_dev = false
+preview_urls = false
+
+[vars]
+STATUS_BACKEND = "d1"
+DNS_HOSTS = "[]"
+
+[[d1_databases]]
+binding = "STATUS_D1"
+database_name = "sentinel-status-test"
+database_id = "REPLACE_WITH_ISOLATED_DATABASE_ID"
+migrations_dir = "d1-migrations"

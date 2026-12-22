@@ -74,7 +74,7 @@ test("strict schema, types, host identity and unknown fields",async()=>{
 });
 test("version compatibility: legacy, stable and numbered prerelease snapshots",async()=>{
   const env=environment();
-  const versions=["0.1.0.dev5","0.1.0.dev7","0.1.0-alpha.1","0.1.0-beta.2","0.1.0-rc.3","1.0.0"];
+  const versions=["0.1.0.dev5","0.1.0.dev7","0.1.0-alpha.1","0.1.0-alpha.2","0.1.0-beta.2","0.1.0-rc.3","1.0.0"];
   for(const [i,agent_version] of versions.entries()){
     const data={...snapshot(),agent_version,generated_at:now+i};
     assert.equal((await upload(env,"node-a",one,data,now+i)).status,204);

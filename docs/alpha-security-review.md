@@ -1,5 +1,8 @@
 # Alpha security review notes
 
+> Historical document for v0.1.0-alpha.1. Retained for reference; not a complete assessment of later releases.
+
+
 Scope: maintainer-reviewed development preview, not an independent penetration test or certification. The default installation is local-only; optional remote monitoring and the privileged helper expand the trust boundary.
 
 | Boundary | Reviewed controls | Residual risk / verification |

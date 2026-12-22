@@ -32,7 +32,7 @@ SOFTWARE.
 */
 
 const KEY = "homelab-sentinel-oss.widget.v1";
-const VERSION = "0.1.0-alpha.1";
+const VERSION = "0.1.0-alpha.2";
 const C = {bg:"#101521",panel:"#181F2B",line:"#283343",text:"#EEF2F8",
   muted:"#98A5B9",good:"#78DB8A",bad:"#FF727D",warn:"#FFB000",unknown:"#8993A3",
   cpu:"#72A5FF",ram:"#AA91FF"};

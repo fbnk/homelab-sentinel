@@ -29,5 +29,5 @@ jobs:
         with:
           node-version: '22'
       - run: python -m sentinel --config examples/agent.toml --dry-run --local-only > "$RUNNER_TEMP/sentinel-fixture.json"
-      - run: SENTINEL_FIXTURE="$RUNNER_TEMP/sentinel-fixture.json" node --test worker/test.mjs
+      - run: SENTINEL_FIXTURE="$RUNNER_TEMP/sentinel-fixture.json" node --test worker/test.mjs worker/kv-bulk.test.mjs worker/d1-status.test.mjs
       - run: PYTHONPATH=. python tests/e2e_transport.py "$RUNNER_TEMP/sentinel-fixture.json"

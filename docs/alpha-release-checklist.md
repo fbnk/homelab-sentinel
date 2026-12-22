@@ -1,5 +1,8 @@
 # Public alpha release gate
 
+> Historical document for v0.1.0-alpha.1. Retained for reference; not a complete assessment of later releases.
+
+
 Target: v0.1.0-alpha.1. Keep the repository private until the maintainer explicitly authorizes publication. Passing tests alone does not authorize a release.
 
 ## Baseline
