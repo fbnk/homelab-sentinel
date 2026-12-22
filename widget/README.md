@@ -1,4 +1,4 @@
-# Homelab Sentinel for Scriptable (0.1.0-alpha.1)
+# Homelab Sentinel for Scriptable (0.1.0-alpha.2)
 
 A standalone read-only iOS widget for the Sentinel v1 status API. One host is enough. Multiple hosts and DNS redundancy are optional.
 

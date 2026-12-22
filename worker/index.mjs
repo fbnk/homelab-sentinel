@@ -1,5 +1,6 @@
 import {MAX_BODY, MAX_UPLOAD_AGE, FUTURE_SKEW, isHost, object, validSnapshot,
-  validEnvelope, hostStatus, dnsStatus} from "./schema.mjs";
+  hostStatus, dnsStatus} from "./schema.mjs";
+import {statusStorage} from "./status-storage.mjs";
 
 const TOKEN = /^[a-f0-9]{64}$/;
 const encoder = new TextEncoder();
@@ -18,9 +19,7 @@ function settings(env) {
   const dns = JSON.parse(env.DNS_HOSTS ?? "[]");
   if (!Array.isArray(dns) || (dns.length !== 0 && dns.length < 2) ||
       new Set(dns).size !== dns.length || !dns.every(h => writers.has(h))) throw Error("Configuration");
-  if (!env.STATUS_KV || typeof env.STATUS_KV.get !== "function" ||
-      typeof env.STATUS_KV.put !== "function") throw Error("Configuration");
-  return {writers, dns, read: env.READ_TOKEN};
+  return {writers, dns, read: env.READ_TOKEN, storage: statusStorage(env)};
 }
 
 async function authorized(request, secret) {
@@ -43,7 +42,6 @@ function response(data, status, extra = {}) {
 }
 const error = (code, status, extra) => response({error: code}, status, extra);
 const unauthorized = () => error("unauthorized", 401, {"WWW-Authenticate": "Bearer"});
-const key = host => "sentinel:v1:" + host;
 
 async function readBody(request) {
   const length = request.headers.get("Content-Length");
@@ -75,13 +73,6 @@ async function readBody(request) {
   }
 }
 
-async function readStored(kv, host) {
-  const raw = await kv.get(key(host));
-  if (raw === null) return null;
-  if (typeof raw !== "string" || raw.length > MAX_BODY + 256) return null;
-  try { return JSON.parse(raw); } catch { return null; }
-}
-
 export async function handle(request, env, now = Math.floor(Date.now()/1000)) {
   try {
     const url = new URL(request.url);
@@ -102,17 +93,14 @@ export async function handle(request, env, now = Math.floor(Date.now()/1000)) {
       if (!validSnapshot(snapshot, host)) return error("invalid_snapshot", 400);
       if (snapshot.generated_at > now + FUTURE_SKEW || now - snapshot.generated_at > MAX_UPLOAD_AGE)
         return error("snapshot_outside_time_window", 400);
-      const previous = await readStored(env.STATUS_KV, host);
-      if (validEnvelope(previous, host, now) && snapshot.generated_at <= previous.data.generated_at)
+      if (!await config.storage.store(host, snapshot, now))
         return error("snapshot_not_newer", 409);
-      // KV is eventually consistent; this is a best-effort ordering check, not an atomic CAS.
-      await env.STATUS_KV.put(key(host), JSON.stringify({received_at: now, data: snapshot}));
       return response(null, 204);
     }
     if (!await authorized(request, config.read)) return unauthorized();
-    const pairs = await Promise.all([...config.writers.keys()].map(async host =>
-      [host, hostStatus(await readStored(env.STATUS_KV, host), host, now)]));
-    const hosts = Object.fromEntries(pairs);
+    const names = [...config.writers.keys()];
+    const stored = await config.storage.load(names);
+    const hosts = Object.fromEntries(names.map(host => [host, hostStatus(stored.get(host), host, now)]));
     return response({schema_version: 1, generated_at: now, hosts,
       dns: dnsStatus(hosts, config.dns)}, 200);
   } catch {

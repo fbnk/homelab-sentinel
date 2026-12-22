@@ -4,7 +4,7 @@ Your homelab. At a glance.
 
 Lightweight, privacy-first infrastructure monitoring for self-hosters. Start with one Linux server and grow with your homelab. Optional external heartbeat monitoring, Pushover notifications and read-only iOS widgets use your own Cloudflare account. No second local server or inbound port forwarding is required for the default setup. Remote monitoring sends selected metrics and check results to Cloudflare; notification messages include host identifiers and incident categories.
 
-## 0.1.0-alpha.1 | First public alpha candidate
+## 0.1.0-alpha.2 | Optional D1 storage and stability validation
 
 Python 3.11+ and the standard library only for the agent; Node.js 22+ for Worker tests. This is an early alpha, not a production replacement. Ubuntu 24.04 with systemd is the initial tested Linux installation target.
 
@@ -40,7 +40,7 @@ flowchart LR
     subgraph CLOUD["Your Cloudflare account · optional"]
         direction TB
         W["Worker · authenticated status API"]
-        K[("KV · snapshots")]
+        K[("KV or D1 · snapshots")]
         D["Optional scheduled alert coordinator"]
         W <-->|"Read / store"| K
         D -->|"Read status"| W
@@ -58,9 +58,13 @@ flowchart LR
 
 Local-only mode stops at the collector; no status leaves your host. In remote mode the collector sends selected metrics and check results, not raw logs. The remote API does not provide commands or control of your servers. The optional helper has privileged local access, including root-equivalent Docker access when configured. See the [security review](docs/alpha-security-review.md) for trust boundaries and limitations.
 
+## D1 validation
+
+The optional experimental D1 backend completed a 72-hour single-host deployment with 1,403 accepted heartbeats and no observed upload failures. See the [D1 validation report](docs/d1-validation.md) for measured storage consumption, test coverage and remaining limitations.
+
 ## Release scope and roadmap
 
-**Available in this alpha:** local collection, optional metrics providers and health checks, managed systemd installation and uninstall, authenticated remote snapshots, optional scheduled alerts and the Scriptable widget with offline demos.
+**Available in this alpha:** local collection, optional metrics providers and health checks, managed systemd installation and uninstall, authenticated remote snapshots with KV or experimental D1 storage, optional scheduled alerts and the Scriptable widget with offline demos.
 
 **Potential next improvements:** configuration-preserving reinstall and layout migration, more widget customization, broader Linux compatibility and expanded live validation of optional integrations and notification persistence. These are development directions, not release commitments or dates.
 
@@ -107,11 +111,11 @@ Both modules use the same helper_directory, helper_owner_uid and helper_max_age_
 
 The new Worker exposes POST /v1/status/{host} (host-specific write credential, 204 on acceptance) and GET /v1/status (separate read credential, all configured hosts). Both use Authorization: Bearer <64 lowercase hex characters>. The JSON response includes schema_version, generated_at, hosts (fresh/stale/unknown, age_seconds, received_at, data), and optional DNS redundancy summary. No public routes expose status. All responses are no-store. No credentials or raw response bodies are printed by the uploader.
 
-Configure a separate preview Worker and separate KV namespace using worker/wrangler.example.toml as a template. Bind STATUS_KV; set READ_TOKEN and WRITE_TOKENS as encrypted secrets (the latter is a JSON object mapping 1–32 host identifiers to distinct random 32-byte hexadecimal tokens). Optionally set DNS_HOSTS to a JSON array of at least two configured hosts in one redundancy group, or [] to disable. Never reuse production tokens or the production namespace. No deployment is performed by tests. See [Worker setup](worker/README.md).
+Configure a separate preview Worker with either a dedicated KV namespace (default, using worker/wrangler.example.toml and STATUS_KV) or a dedicated experimental D1 database (using worker/wrangler.d1.example.toml, STATUS_BACKEND = "d1", STATUS_D1 and the supplied SQL migration). Select exactly one status backend; set READ_TOKEN and WRITE_TOKENS as encrypted secrets (the latter is a JSON object mapping 1–32 host identifiers to distinct random 32-byte hexadecimal tokens). Optionally set DNS_HOSTS to a JSON array of at least two configured hosts in one redundancy group, or [] to disable. Never reuse production tokens or production storage resources. No deployment is performed by tests. See [Worker setup](worker/README.md).
 
 Agent transport is disabled by default; set [transport] enabled, url (HTTPS origin only), token_file (absolute path to a regular owner-only file). Explicit --send is required and mutually exclusive with --dry-run; --local-only never uploads. Redirects and automatic proxies are disabled. The API accepts a maximum 64 KiB, checks schema and host identity, rejects timestamps more than 300 seconds old or 30 seconds in the future, and reports heartbeats stale after 540 seconds. DNS redundancy requires fresh observations, working DNS and Keepalived on each group member, and exactly one VIP owner. This is observation-based, not a distributed consensus protocol.
 
-KV is eventually consistent and may return older observations or miss a recent write. The ordering check is best effort, not atomic replay protection. Use one writer per host and avoid overlapping sends; strong ordering or immediate alert transitions would need a stronger coordination mechanism. An optional scheduled coordinator persists incident transitions in a separate SQLite-backed Durable Object; this does not change KV consistency.
+KV remains the default and is eventually consistent. Its ordering check is best effort. The optional experimental D1 backend uses an atomic conditional SQL UPSERT to reject duplicate and older snapshots without a preceding storage read. Both backends retain one current status envelope per host at the application level. D1 has no automatic KV fallback or migration of existing snapshots. Use one sequential writer per host. The optional alert coordinator persists incident transitions separately in a SQLite-backed Durable Object. See [Worker setup](worker/README.md) for backend selection, recovery and retention details.
 
 ### Optional notifications and iOS widget
 
@@ -127,7 +131,7 @@ See [Installation and hardening](deploy/README.md) for the local-only installer,
 
 ```sh
 python3 -m unittest discover -s tests -v
-node --test worker/test.mjs
+node --test worker/test.mjs worker/kv-bulk.test.mjs worker/d1-status.test.mjs
 ```
 
 ### Status semantics
@@ -144,4 +148,4 @@ Founded and maintained by [fbnk](https://github.com/fbnk). Development is AI-ass
 
 ### Alpha limitations
 
-Complete state/layout migration tooling, automatic reinstall with retained configuration, crash-durable rollback, adding helper units to an existing installation, and additional independent security testing. The development preview has been exercised against isolated Cloudflare resources and iOS previews with synthetic data; long-duration notification deduplication, runtime restart persistence, multi-host live widget rendering and actual home-screen refresh remain to be verified. Recovery monitoring cannot yet distinguish disabled optional checks from missing observations; an active incident may remain open until all recovery fields report OK. Do not deploy in place of an existing collector. See [the security review](docs/alpha-security-review.md) for residual risks and [release notes](CHANGELOG.md) for the scope of this alpha.
+Complete state/layout migration tooling, automatic reinstall with retained configuration, crash-durable rollback, adding helper units to an existing installation, and additional independent security testing. The experimental D1 status-only backend completed a 72-hour single-host Linux deployment with 1,403 accepted heartbeats and no observed upload failures. Live single-host iOS widgets were validated, including a fresh snapshot observed on the home screen. Refresh scheduling remains controlled by iOS. Long-duration notification deduplication, runtime restart persistence, D1-backed live notifications, controlled network interruption and restart tests, and multi-host live widget rendering remain to be verified. Recovery monitoring cannot yet distinguish disabled optional checks from missing observations; an active incident may remain open until all recovery fields report OK. Do not deploy in place of an existing collector. See [the security review](docs/alpha-security-review.md) for residual risks and [release notes](CHANGELOG.md) for the scope of this alpha.
