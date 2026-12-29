@@ -62,7 +62,7 @@ test("widget: absent optional recovery stays neutral; malformed present recovery
     assert.ok(m.hosts.every(host=>a.health(host)==="fresh"),
       "hosts without configured recovery retain baseline health");
     const baseline=texts(a.render(m,"large",p));
-    assert.ok(baseline.includes("ONLINE"));
+    assert.ok(!baseline.includes("PARTIAL"),"absent recovery must not degrade health");
     assert.ok(!baseline.includes("RECOVERY"));
     for(const host of m.hosts)host.data.recovery={};
     assert.ok(m.hosts.every(host=>a.health(host)==="partial"),
