@@ -70,7 +70,7 @@ The optional experimental D1 backend completed a 72-hour single-host deployment 
 
 ### Quick start
 
-Start with a [local-only dry run](#run). No cloud account, Docker or second host is needed. See the [installation guide](deploy/README.md) for managed systemd setup, then optionally configure the [remote status API](worker/README.md) and [iOS widget](widget/README.md). You can also try the widget demos without a server.
+Start with the [first-run and onboarding guide](docs/first-run-and-onboarding.md) or a [local-only dry run](#run). No cloud account, Docker or second host is needed. See the [installation guide](deploy/README.md) for managed systemd setup, then optionally configure the [remote status API](worker/README.md) and [iOS widget](widget/README.md). You can also try the widget demos without a server.
 
 ### Run
 
