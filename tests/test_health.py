@@ -145,6 +145,33 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(list(self.path.iterdir()), [self.file])
         self.assertEqual(health.read_health_status(self.cfg, NOW+121), health.defaults(self.cfg))
 
+    def test_retained_failed_watchdog_target_after_detail_expiry(self):
+        cfg = Config(
+            "test", helper_directory=str(self.path), helper_owner_uid=os.geteuid(),
+            dns_monitor=DNSMonitor(enabled=True, watchdog_service="test.service",
+                                   watchdog_timer="test.timer", owners=("peer",)))
+        fields, targets = health.dns_defaults(cfg.dns_monitor)
+        fields["dns_ipv4"] = False
+        fields["dns_owner"] = "peer"
+        fields["dns_observed_at"] = NOW - cfg.dns_monitor.watchdog_max_age_seconds - 1
+        targets["dns_monitor"] = False
+        payload = {"schema_version": 1, "host": "test", "generated_at": NOW,
+                   "infrastructure": fields, "targets": targets, "recovery": None}
+        self.file.write_text(json.dumps(payload))
+        self.file.chmod(0o644)
+
+        actual_fields, actual_targets, _ = health.read_health_status(cfg, NOW)
+        self.assertIs(actual_targets["dns_monitor"], False)
+        self.assertIsNone(actual_fields["dns_ipv4"])
+        self.assertIsNone(actual_fields["dns_owner"])
+        self.assertIsNone(actual_fields["dns_observed_at"])
+
+    def test_stale_helper_snapshot_returns_unknown_defaults(self):
+        health.write_health_status(self.cfg, NOW)
+        expired_at = NOW + self.cfg.helper_max_age_seconds + 1
+        self.assertEqual(health.read_health_status(self.cfg, expired_at),
+                         health.defaults(self.cfg))
+
     @patch("sentinel.health.service_active", return_value=True)
     def test_invalid_snapshot(self, active):
         health.write_health_status(self.cfg, NOW)
