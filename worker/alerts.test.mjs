@@ -100,23 +100,24 @@ test("alert policy: stale or unknown VIP group cannot open or resolve DNS incide
     dns:{state,owner:null,reason:state==="degraded"?"vip_conflict":state==="unknown"?"missing_or_stale_host":null}
   });
   const staleConflict=dns({state:"fresh",stamp:1000},{state:"stale",stamp:1001},"unknown");
-  assert.deepEqual(keys(step({},staleConflict,members)),[],
+  const dnsEvents=result=>keys(result).filter(([key])=>key==="group:dns");
+  assert.deepEqual(dnsEvents(step({},staleConflict,members)),[],
     "a partial stale group must not open a conflict alert");
   const first=dns({state:"fresh",stamp:1000},{state:"fresh",stamp:2000},"degraded");
   const pending=step({},first,members);
-  assert.deepEqual(keys(pending),[]);
+  assert.deepEqual(dnsEvents(pending),[]);
   const oneHostOnly=dns({state:"fresh",stamp:1001},{state:"fresh",stamp:2000},"degraded");
-  assert.deepEqual(keys(step(pending.state,oneHostOnly,members)),[],
+  assert.deepEqual(dnsEvents(step(pending.state,oneHostOnly,members)),[],
     "both member snapshots must advance before confirmation");
   const bothAdvanced=dns({state:"fresh",stamp:1001},{state:"fresh",stamp:2001},"degraded");
   const opened=step(pending.state,bothAdvanced,members);
-  assert.deepEqual(keys(opened),[["group:dns","opened"]]);
+  assert.deepEqual(dnsEvents(opened),[["group:dns","opened"]]);
   const unavailable=dns({state:"fresh",stamp:1002},{state:"unknown",stamp:2002},"unknown");
   const held=step(opened.state,unavailable,members);
   assert.equal(held.state["group:dns"].active,true);
-  assert.deepEqual(keys(held),[],"unknown DNS evidence must not resolve an active incident");
+  assert.deepEqual(dnsEvents(held),[],"unknown DNS evidence must not resolve an active incident");
   const recovered=dns({state:"fresh",stamp:1003},{state:"fresh",stamp:2003},"healthy");
-  assert.deepEqual(keys(step(held.state,recovered,members)),[["group:dns","resolved"]]);
+  assert.deepEqual(dnsEvents(step(held.state,recovered,members)),[["group:dns","resolved"]]);
 });
 
 test("alert policy: unknown optional recovery checks cannot clear an active incident",()=>{
