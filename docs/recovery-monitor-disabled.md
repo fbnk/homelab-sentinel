@@ -61,14 +61,16 @@ Rollback in reverse compatibility order:
    sufficient evidence: the compatible snapshot must be accepted by the
    Worker POST endpoint.
 3. Read the status API back and verify that each affected host returns the
-   newly stored compatible snapshot, with no `monitor_status: "disabled"`.
-   Verify this from the actual GET response, not only from local files or a
-   successful POST response. Repeat for every configured host; do not assume
-   KV expiry will remove older values.
-4. Only after all hosts pass POST acceptance and GET readback may the Worker
-   be rolled back to alpha.2. If any host is missing, stale in the sense of
-   not replaced by the newly accepted compatible snapshot, inaccessible, or
-   still returns a disabled value, **do not downgrade the Worker**.
+   exact newly posted compatible observation: its `generated_at` and recovery
+   values must match the accepted POST, its API state must be `fresh`, and no
+   recovery field may contain `disabled`. Verify this from the actual GET
+   response, not only from local files or a successful POST response. Repeat
+   for every configured host; do not assume KV expiry will remove older
+   values.
+4. Only after all hosts pass POST acceptance and the matching fresh GET
+   readback may the Worker be rolled back to alpha.2. If any host is missing,
+   stale, inaccessible, returns an older observation, or still returns a
+   disabled value, **do not downgrade the Worker**.
 5. The widget can be rolled back after the collector/Worker rollback; doing so
    only restores the older conservative partial-health display.
 
