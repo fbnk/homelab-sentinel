@@ -100,6 +100,17 @@ test("history and recovery wire format",()=>{
     storage_status:"warning",backup_status:"ok",timer_status:"ok",monitor_status:"unknown",
     freshness_status:"ok",integrity_status:"unknown"};
   assert.equal(validSnapshot(data,"node-a"),true);
+  const recoveryStatuses=["storage_status","backup_status","timer_status","monitor_status",
+    "freshness_status","integrity_status"];
+  for(const key of recoveryStatuses){
+    const original=data.recovery[key];
+    data.recovery[key]="disabled";
+    assert.equal(validSnapshot(data,"node-a"),key==="monitor_status",key+" disabled enum scope");
+    data.recovery[key]=original;
+  }
+  data.recovery.monitor_status="disabled";
+  assert.equal(validSnapshot(data,"node-a"),true);
+  data.recovery.monitor_status="unknown";
   data.recovery.repository_host="node-b";
   assert.equal(validSnapshot(data,"node-a"),false);
 });
