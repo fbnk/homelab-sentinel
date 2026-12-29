@@ -38,6 +38,7 @@ The bottom-right clock shows the time of the last successful API response (local
 - Fresh heartbeat is not proof of service health; reported failed checks are flagged and unknown checks are not green. Stale snapshots retain their last readings with subdued colors and a stale label. A failed API fetch does not display a cached healthy state.
 - The large single-host view lists up to eight container/target checks (failures first) and a count of the remainder; the target and container counters count reported checks, not necessarily running containers across the whole system.
 - Optional DNS redundancy and recovery information appear when present and supported by the selected layout.
+- Recovery `monitor_status: disabled` is neutral only for the intentionally unconfigured optional monitor. Missing/unknown required recovery fields remain partial; failed required fields remain degraded. See [recovery monitor compatibility](../docs/recovery-monitor-disabled.md).
 - Refresh is requested after five minutes, not guaranteed by iOS. Use Pushover for timely alarms.
 
 ## Preview limitations
