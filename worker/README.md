@@ -35,6 +35,8 @@ On Linux, optionally test a real local collector snapshot against the Worker:
 
 The mock KV tests exercise authentication, input validation, status aggregation, stale observations and DNS evaluation. They do not prove actual Cloudflare deployment behavior or consistency.
 
+The optional notification entrypoint is also exercised offline, through its actual scheduled handler, coordinator and authenticated status API. These tests cover disabled mode and read-only probes, stale and never-seen hosts, distinct bad observations, unknown observations, duplicate suppression, recovery, concurrent ticks and failed delivery. Only the Cloudflare base class, KV/incident storage bindings, clock and outbound HTTP are simulated. Coordinator reconstruction retains a serialized incident state in an in-memory backing store; it is not a verified Cloudflare runtime restart. No Pushover or Cloudflare requests are made. Extended live deduplication, runtime restart persistence and notification delivery remain separate acceptance checks.
+
 For an actual local HTTPS round trip (Node.js 22+, Python 3.11+, OpenSSL), run:
 
     PYTHONPATH=. python3 tests/e2e_transport.py /path/to/snapshot.json

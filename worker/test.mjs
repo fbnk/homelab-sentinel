@@ -162,6 +162,8 @@ import "./alert-cycle.test.mjs";
 
 import "./scheduler.test.mjs";
 
+import "./notifications-entry.test.mjs";
+
 test("single-host API: no second host or DNS redundancy required",async()=>{
   const env=environment();
   env.WRITE_TOKENS=JSON.stringify({"node-a":one});
