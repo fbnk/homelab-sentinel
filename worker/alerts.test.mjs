@@ -90,6 +90,32 @@ test("alert policy: DNS group requires new observations from both hosts",()=>{
     [["group:dns","resolved"]]);
 });
 
+test("alert policy: each required recovery field remains authoritative",()=>{
+  const good={storage_status:"ok",backup_status:"ok",timer_status:"ok",
+    monitor_status:"ok",freshness_status:"ok",integrity_status:"ok"};
+  for(const key of Object.keys(good)){
+    const unknown=step({},view(1000,{recovery:{...good,[key]:"unknown"}}));
+    assert.equal(unknown.state["a:recovery"].value,"unknown",key+" unknown must block good");
+    const failed=stamp=>view(stamp,{recovery:{...good,[key]:"error"}});
+    const first=step({},failed(1100));
+    const opened=step(first.state,failed(1101));
+    assert.deepEqual(keys(opened),[["a:recovery","opened"]],key+" error must degrade");
+  }
+});
+
+test("alert policy: explicit disabled monitor resolves an active recovery incident exactly once",()=>{
+  const good={storage_status:"ok",backup_status:"ok",timer_status:"ok",
+    monitor_status:"ok",freshness_status:"ok",integrity_status:"ok"};
+  const bad={...good,backup_status:"error"};
+  const first=step({},view(1200,{recovery:bad}));
+  const opened=step(first.state,view(1201,{recovery:bad}));
+  assert.deepEqual(keys(opened),[["a:recovery","opened"]]);
+  const disabled={...good,monitor_status:"disabled"};
+  const resolved=step(opened.state,view(1202,{recovery:disabled}));
+  assert.deepEqual(keys(resolved),[["a:recovery","resolved"]]);
+  assert.deepEqual(keys(step(resolved.state,view(1203,{recovery:disabled}))),[]);
+});
+
 test("alert policy: unknown optional recovery checks cannot clear an active incident",()=>{
   const good={storage_status:"ok",backup_status:"ok",timer_status:"ok",
     monitor_status:"ok",freshness_status:"ok",integrity_status:"ok"};
