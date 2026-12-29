@@ -127,6 +127,18 @@ class RecoveryTests(unittest.TestCase):
         self.assertTrue(health.validate_observations(
             Config("test", recovery=configured), {}, {}, data, NOW))
 
+    def test_monitor_status_uses_explicit_local_enum(self):
+        data = health.recovery_defaults(self.cfg, "test")
+        config = Config("test", recovery=self.cfg)
+        for value in ("warning", "running", "budget-exceeded", "invalid", None):
+            with self.subTest(value=value):
+                self.assertFalse(health.validate_observations(
+                    config, {}, {}, dict(data, monitor_status=value), NOW))
+        for value in ("ok", "error", "unknown", "disabled"):
+            with self.subTest(value=value):
+                self.assertTrue(health.validate_observations(
+                    config, {}, {}, dict(data, monitor_status=value), NOW))
+
     def test_missing_required_recovery_field_is_rejected(self):
         data = health.recovery_defaults(self.cfg, "test")
         data.pop("backup_status")
