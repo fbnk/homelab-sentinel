@@ -131,7 +131,7 @@ test("DNS/VIP: fresh owner, conflict, missing observations and stale members",as
       state:"unknown",reason:"missing_observation",owner:null},
     {label:"null VIP observation",a:snapshot("node-a",true),
       b:{...snapshot("node-b",false),infrastructure:{vip_present:null,dns_local:true,keepalived:true}},
-      state:"unknown",reason:"missing_observation",owner:"node-a"}
+      state:"unknown",reason:"missing_observation",owner:null}
   ];
   for(const item of cases){
     const env=environment();
