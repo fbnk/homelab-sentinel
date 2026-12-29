@@ -20,6 +20,10 @@ GET /v1/status: read token only. Each configured host has state fresh, stale or 
 
 The DNS summary is optional and currently supports one redundancy group. It is not authoritative network state; timestamps from different hosts need not be simultaneous. KV has eventual consistency and a per-key write rate limit. KV ordering checks are best effort and do not provide atomic replay rejection. The experimental D1 backend provides atomic ordering through a conditional SQL UPSERT. See [KV consistency](https://developers.cloudflare.com/kv/concepts/how-kv-works/) and [write limits](https://developers.cloudflare.com/kv/api/write-key-value-pairs/). One sequential writer per host is assumed. Do not use this preview as the sole source of critical alerts.
 
+## Recovery monitor disabled-state compatibility
+
+See [recovery monitor status semantics](../docs/recovery-monitor-disabled.md) for the exact enum scope, conservative alpha.2 helper upgrade behavior, widget compatibility, and Worker-first rollout/rollback order. The Worker accepts `disabled` only in `recovery.monitor_status`; all other required recovery fields retain their existing validation and alert semantics. Alpha.2 Worker code rejects the new value.
+
 ## Offline tests
 
 Run from the repository root:
@@ -35,6 +39,8 @@ On Linux, optionally test a real local collector snapshot against the Worker:
 
 The mock KV tests exercise authentication, input validation, status aggregation, stale observations and DNS evaluation. They do not prove actual Cloudflare deployment behavior or consistency.
 
+The optional notification entrypoint is also exercised offline, through its actual scheduled handler, coordinator and authenticated status API. These tests cover disabled mode and read-only probes, stale and never-seen hosts, distinct bad observations, unknown observations, duplicate suppression, recovery, concurrent ticks and failed delivery. Only the Cloudflare base class, KV/incident storage bindings, clock and outbound HTTP are simulated. Coordinator reconstruction retains a serialized incident state in an in-memory backing store; it is not a verified Cloudflare runtime restart. No Pushover or Cloudflare requests are made. Extended live deduplication, runtime restart persistence and notification delivery remain separate acceptance checks.
+
 For an actual local HTTPS round trip (Node.js 22+, Python 3.11+, OpenSSL), run:
 
     PYTHONPATH=. python3 tests/e2e_transport.py /path/to/snapshot.json
@@ -49,7 +55,7 @@ Alerts require explicit ALERTS_ENABLED = "true", the ALERT_COORDINATOR binding a
 
 The coordinator persists incident transitions before attempting delivery, favoring fewer duplicate pushes over delivery guarantees. A crash or failed/ambiguous request can lose an alert; no automatic resend is attempted. A later recovery can therefore arrive without an earlier alert. Non-successful sends fail the scheduled invocation without exposing secrets or provider bodies. With the default KV backend, status snapshots remain eventually consistent; this is not an authoritative or exactly-once alerting service. Do not rely on it as the sole source of critical alerts.
 
-Disable alerts before changing host membership or DNS group configuration. A mismatched or malformed saved state fails closed; do not silently reset it. State migration/reset tooling is not implemented. The v1 recovery schema cannot distinguish a disabled optional monitor from an unavailable monitor; all six recovery status fields must report OK to clear an active recovery incident. A running backup is not an all-clear. This conservative policy can retain an incident indefinitely when an optional check remains unknown. Alerting is category-level, not per-container. To stop notification processing set ALERTS_ENABLED to false and remove the cron trigger while retaining the Durable Object binding and migration history. An isolated single-host preview has successfully delivered an automatic heartbeat alarm and recovery to a real device. Extended live deduplication and restart persistence remain unverified. Offline tests mock persistence and delivery.
+Disable alerts before changing host membership or DNS group configuration. A mismatched or malformed saved state fails closed; do not silently reset it. State migration/reset tooling is not implemented. The v1 recovery schema represents an intentionally unconfigured optional monitor as `monitor_status: "disabled"`; only that field may use `disabled`. The Worker treats it as neutral, while every other required recovery status must be healthy (`backup_status: "running"` is not an all-clear) before an active recovery incident can resolve. Disabling the optional monitor is a configuration choice, not evidence that the monitor was repaired; the recovery category can therefore clear while that monitor remains intentionally inactive. Unknown or malformed required observations remain unknown and cannot resolve an incident. Alerting is category-level, not per-container. To stop notification processing set ALERTS_ENABLED to false and remove the cron trigger while retaining the Durable Object binding and migration history. An isolated single-host preview has successfully delivered an automatic heartbeat alarm and recovery to a real device. Extended live deduplication and restart persistence remain unverified. Offline tests mock persistence and delivery.
 
 ### Single-host first
 
@@ -64,6 +70,8 @@ ALERT_STATE_INSTANCE is optional (default sentinel-alerts-v1). Changing it expli
 The Pushover adapter uses manual redirect handling for compatibility with older Workers compatibility dates; any non-200 response is rejected, and no redirect is followed.
 
 ## Capacity and optional bulk reads
+
+See the [status storage operation budget](../docs/kv-capacity.md) for offline regression counts, normal and scheduled-read costs, daily Free plan estimates, and the isolated validation checklist.
 
 KV is the default. Budget a write per accepted heartbeat, even if health fields
 do not change, plus one ordering read before each valid upload and one read per

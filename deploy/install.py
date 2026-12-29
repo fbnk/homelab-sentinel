@@ -165,27 +165,31 @@ def run(*args, capture=False, check=True):
                           env=ENV, cwd="/", timeout=45)
 
 
-def preflight(with_helper=False):
+def preflight(with_helper=False, *, preserve_config=False, source=SOURCE, app=APP,
+              etc=ETC, units=UNITS, runtime=Path("/run") / NAME, runner=run):
     if sys.platform != "linux" or os.geteuid() != 0:
         raise ValueError("Installation requires Linux and root")
     if Path("/proc/1/comm").read_text().strip() != "systemd":
         raise ValueError("A running systemd system manager is required")
-    for p in (APP.parent, ETC.parent, UNITS, SOURCE, SOURCE / "sentinel",
-              SOURCE / "deploy", SOURCE / "deploy/systemd"):
+    for p in (app.parent, etc.parent, units, source, source / "sentinel",
+              source / "deploy", source / "deploy/systemd"):
         trusted_directory(p)
-    for p in [Path(__file__), *sorted((SOURCE / "sentinel").glob("*.py")),
-              *(SOURCE / "deploy/systemd" / name for name in unit_names(with_helper))]:
+    for p in [Path(__file__), *sorted((source / "sentinel").glob("*.py")),
+              *(source / "deploy/systemd" / name for name in unit_names(with_helper))]:
         info = p.lstat()
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_mode & 0o022:
             raise ValueError(f"Untrusted installation source: {p}")
-    for p in (APP, ETC, *(UNITS / name for name in unit_names(True))):
+    for p in (app, *(units / name for name in unit_names(True)), runtime):
         absent(p)
-    absent(Path("/run") / NAME)
-    run(PYTHON, "-I", "-c", "import sys; assert sys.version_info >= (3, 11)")
+    if preserve_config:
+        trusted_directory(etc)
+    else:
+        absent(etc)
+    runner(PYTHON, "-I", "-c", "import sys; assert sys.version_info >= (3, 11)")
     # Inspect the manager's actual unit search path, including runtime units,
     # dangling aliases and name-specific or prefix-wide drop-in directories.
-    paths = run(SYSTEMCTL, "show", "-p", "UnitPath", "--value", capture=True).stdout.split()
-    if not paths or str(UNITS) not in paths or not all(Path(p).is_absolute() for p in paths):
+    paths = runner(SYSTEMCTL, "show", "-p", "UnitPath", "--value", capture=True).stdout.split()
+    if not paths or str(units) not in paths or not all(Path(p).is_absolute() for p in paths):
         raise ValueError("Could not establish systemd unit search paths")
     for name in unit_names(True):
         suffix = name.rsplit(".", 1)[1]
@@ -200,7 +204,7 @@ def preflight(with_helper=False):
             for pattern in ("*.wants", "*.requires", "*.upholds"):
                 for directory in base.glob(pattern):
                     absent(directory / name)
-        result = run(SYSTEMCTL, "show", "-p", "LoadState", "--value", name,
+        result = runner(SYSTEMCTL, "show", "-p", "LoadState", "--value", name,
                      capture=True, check=False)
         if result.returncode not in (0, 1, 4) or result.stdout.strip() != "not-found":
             raise ValueError(f"Unit already exists or manager check failed: {name}")
@@ -216,25 +220,56 @@ def write_new(path, data, created, mode=0o644):
         os.fsync(stream.fileno())
 
 
-def install(files, *, app=APP, etc=ETC, units=UNITS, runner=run):
+def require_reinstall_identity():
+    if os.geteuid() != 0 or os.getegid() != 0:
+        raise ValueError("Reinstall requires effective UID and GID 0")
+
+
+def verify_reinstall_paths(directories, files):
+    # Match the ownership, modes and types required for managed uninstall.
+    for directory in directories:
+        trusted_directory(directory)
+        require_removal_mode(directory, 0o755)
+    for path in files:
+        trusted_file(path)
+        require_removal_mode(path, 0o644)
+
+
+def install(files, *, app=APP, etc=ETC, units=UNITS, runner=run,
+            preserve_config=False, check_units=None):
     """Create only new paths; best-effort rollback of paths created this run.
     Caller must preflight and exclude concurrent administrative changes.
     Keyword injection is for offline tests, not exposed by the CLI.
     """
+    directories = [app, app / "sentinel"]
+    if preserve_config:
+        require_reinstall_identity()
+        if any(path.is_relative_to(etc) for path in files):
+            raise ValueError("Reinstall must not write retained configuration")
+        if units / (SERVICE + ".d") / "10-upload.conf" in files:
+            directories.append(units / (SERVICE + ".d"))
+    else:
+        directories.append(etc)
     created = []
     reload_attempted = False
     try:
-        for directory in (app, app / "sentinel", etc):
+        for directory in directories:
             directory.mkdir(mode=0o755)
             created.append(directory)
             directory.chmod(0o755)
         # Install code and config before exposing systemd unit definitions.
         for path, data in files.items():
             write_new(path, data, created)
+        if preserve_config:
+            verify_reinstall_paths(directories, files)
         names = unit_names((units / HELPER_SERVICE) in files)
         runner(ANALYZE, "verify", *(str(units / name) for name in names))
         reload_attempted = True
         runner(SYSTEMCTL, "daemon-reload")
+        if check_units is not None:
+            check_units(files, units=units, runner=runner)
+        if preserve_config:
+            verify_reinstall_paths(directories, files)
     except BaseException:
         failures = []
         for path in reversed(created):
@@ -725,6 +760,85 @@ def uninstall_installation(raw, old, *, app=APP, units=UNITS,
     return len(files)
 
 
+def retained_file(path, mode):
+    trusted_file(path)
+    require_removal_mode(path, mode)
+    if path.lstat().st_nlink != 1:
+        raise ValueError("Retained configuration or credential has multiple hard links")
+
+
+def validate_reinstall_config(cfg, files, host, with_helper, with_upload, *, app=APP, runner=run):
+    # Use exactly the reviewed candidate modules, not arbitrary package entries
+    # or existing __pycache__ in the source checkout. The temporary root-owned
+    # directory is under the trusted application parent; no config/token copy.
+    script = """
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+# Import the actual CLI and its runtime dependencies without calling main().
+import sentinel.__main__
+from sentinel.config import load_config
+cfg = load_config(Path(sys.argv[2]))
+helper = sys.argv[4] == "true"
+upload = sys.argv[5] == "true"
+if cfg.name != sys.argv[3] or cfg.transport.enabled is not upload:
+    raise ValueError("Host or upload mode mismatch")
+if upload and cfg.transport.token_file != sys.argv[6]:
+    raise ValueError("Managed upload credential path required")
+if not helper and (cfg.container_provider == "helper" or cfg.dns_monitor.enabled or cfg.recovery.enabled):
+    raise ValueError("Helper units required by retained configuration")
+if helper:
+    from sentinel.helper import validate_installed_config
+    validate_installed_config(cfg)
+"""
+    with tempfile.TemporaryDirectory(prefix=".sentinel-validate-", dir=app.parent) as temp:
+        package = Path(temp) / "sentinel"
+        package.mkdir()
+        for path, data in files.items():
+            if path.parent == app / "sentinel":
+                (package / path.name).write_bytes(data)
+        try:
+            runner(PYTHON, "-I", "-B", "-c", script, temp, str(cfg), host,
+                   str(with_helper).lower(), str(with_upload).lower(),
+                   f"/run/credentials/{SERVICE}/write_token", capture=True)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            # Parser errors (including malformed TOML) can contain user input.
+            # Never include subprocess output, config bytes or token material.
+            raise ValueError("Retained configuration or reviewed runtime is invalid for the explicit reinstall mode") from None
+
+
+def reinstall_plan(host, *, with_helper=False, with_upload=False, source=SOURCE,
+                   app=APP, etc=ETC, units=UNITS, runtime=Path("/run") / NAME, runner=run):
+    """Verify a fully uninstalled layout and retain the complete config tree."""
+    host_name(host)
+    require_reinstall_identity()
+    preflight(with_helper, preserve_config=True, source=source, app=app, etc=etc,
+              units=units, runtime=runtime, runner=runner)
+    require_removal_mode(etc, 0o755)
+    # Ensure newly created managed paths retain the root group expected by
+    # the updater/uninstaller, including under setgid parents.
+    for directory in (app.parent, units):
+        if directory.lstat().st_gid != 0:
+            raise ValueError("Unexpected managed parent group")
+    cfg = etc / "agent.toml"
+    retained_file(cfg, 0o644)
+    if cfg.lstat().st_size > 1024 * 1024:
+        raise ValueError("Retained configuration is too large")
+    token = etc / "write-token"
+    if with_upload:
+        retained_file(token, 0o600)
+        # Match the transport reader's bounded whitespace/hex semantics.
+        if token.lstat().st_size > 128 or not re.fullmatch(rb"[a-f0-9]{64}", source_bytes(token).strip()):
+            raise ValueError("Invalid retained source credential")
+    else:
+        absent(token)
+    files = reviewed_files(with_helper=with_helper, with_upload=with_upload,
+                           source=source, app=app, units=units)
+    validate_reinstall_config(cfg, files, host, with_helper, with_upload, app=app, runner=runner)
+    files[app / MANIFEST_NAME] = manifest_bytes(files, app=app, etc=etc, units=units)
+    return files
+
+
 def main():
     parser = argparse.ArgumentParser(description="Homelab Sentinel OSS local-only installer")
     parser.add_argument("--host", required=True, help="Unique host identifier")
@@ -734,14 +848,29 @@ def main():
     mode.add_argument("--configure-upload", action="store_true", help="Prepare optional HTTPS upload without starting")
     mode.add_argument("--adopt", action="store_true", help="Record a matching existing stopped installation")
     mode.add_argument("--update", action="store_true", help="Update a stopped managed installation")
+    mode.add_argument("--reinstall-plan", action="store_true", help="Verify retained configuration and list reinstall paths")
+    mode.add_argument("--reinstall", action="store_true", help="Reinstall from retained configuration without starting")
     mode.add_argument("--uninstall-plan", action="store_true", help="Verify and list removal paths without changes")
     mode.add_argument("--uninstall", action="store_true", help="Remove stopped managed installation, preserve user configuration")
-    parser.add_argument("--with-helper", action="store_true", help="Include optional helper units in fresh installation or adoption")
-    parser.add_argument("--with-upload", action="store_true", help="Explicitly adopt an existing upload drop-in")
+    parser.add_argument("--with-helper", action="store_true", help="Include optional helper units in fresh installation, adoption or reinstall")
+    parser.add_argument("--with-upload", action="store_true", help="Explicitly adopt or reinstall the managed upload mode")
     parser.add_argument("--origin", help="HTTPS Worker origin for upload configuration")
     parser.add_argument("--previous-host", help="Explicit old host identifier if renaming the fresh installation")
     args = parser.parse_args()
     try:
+        if args.reinstall or args.reinstall_plan:
+            if args.origin is not None or args.previous_host is not None:
+                raise ValueError("Reinstall preserves the retained host and transport settings")
+            files = reinstall_plan(args.host, with_helper=args.with_helper, with_upload=args.with_upload)
+            for path in files:
+                print("CREATE", path)
+            print("PRESERVE", ETC, "(configuration and credentials)")
+            if args.reinstall:
+                install(files, preserve_config=True, check_units=check_stopped_units)
+                print("Reinstalled. Configuration and credentials unchanged; no service or timer started or enabled.")
+            else:
+                print("Reinstall plan only. No managed paths changed.")
+            return
         if args.uninstall or args.uninstall_plan:
             if args.with_helper or args.with_upload or args.origin is not None or args.previous_host is not None:
                 raise ValueError("Uninstall uses the existing managed layout")
@@ -773,7 +902,7 @@ def main():
             print("Adopted matching installation. Configuration and credentials unchanged.")
             return
         if args.with_upload:
-            raise ValueError("--with-upload requires --adopt")
+            raise ValueError("--with-upload requires --adopt, --reinstall or --reinstall-plan")
         if args.configure_upload:
             if args.with_helper:
                 raise ValueError("--with-helper is only for fresh installation or plan")

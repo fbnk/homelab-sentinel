@@ -5,7 +5,7 @@ import {resolve} from "node:path";
 import {pathToFileURL} from "node:url";
 
 const t=1800000000;
-const counters=()=>({kvGetCalls:0,kvKeysRead:0,kvPutAttempts:0,kvPuts:0,
+const counters=()=>({kvGetCalls:0,kvKeysRead:0,kvPutAttempts:0,kvPuts:0,kvDeleteAttempts:0,kvListAttempts:0,
   d1SelectCalls:0,d1UpsertCalls:0,sqliteRowsChanged:0,doGets:0,doPuts:0,pushBatches:0,pushEvents:0,http:0});
 const fixture=nm=>({schema_version:1,agent_version:"0.1.0-alpha.1",host:nm,generated_at:t,
   metrics:{cpu_pct:1,ram_pct:25,disk_pct:50,ram_total_bytes:100,disk_free_bytes:200,uptime_seconds:300},
@@ -54,7 +54,9 @@ export async function compare(root,mode) {
           cache.set(k,v);
           if(options.race && JSON.parse(v).data.generated_at>t) resolveWrite();
           c.kvPuts++;
-        }
+        },
+        async delete(){c.kvDeleteAttempts++;throw Error("Unexpected KV delete");},
+        async list(){c.kvListAttempts++;throw Error("Unexpected KV list");}
       },
       ALERTS_ENABLED:"true",PUSHOVER_APP_TOKEN:"1".repeat(30),PUSHOVER_USER_KEY:"2".repeat(30)
     };
@@ -116,7 +118,18 @@ export async function compare(root,mode) {
   }
   async function run(name,fn,n) {
     const env=setup(n);
-    try {detail[name]=await fn(env);rows.push({name,...c,...detail[name]});} finally {env.db?.close();}
+    // Measure selected operations individually so equal aggregate totals cannot
+    // conceal e.g. an unauthorized read plus a missing duplicate-ordering read.
+    const operations={};
+    const measure=async(label,action)=>{
+      const before={...c};
+      try {return await action();}
+      finally {operations[label]=Object.fromEntries(Object.keys(c).map(k=>[k,c[k]-before[k]]));}
+    };
+    try {
+      detail[name]=await fn({...env,measure});
+      rows.push({name,...c,...detail[name],operations});
+    } finally {env.db?.close();}
   }
   await run("heartbeats identical fields and changed fields",async e=>{
     let codes=[];
@@ -128,15 +141,17 @@ export async function compare(root,mode) {
     assert.equal(host.data.generated_at,t+120);return {codes,state:host.state};
   });
   await run("duplicate older invalid window unauthorized",async e=>{
-    assert.equal((await e.put()).status,204);
-    const a=await e.put();
-    const b=await e.put(0,{...fixture(e.hosts[0]),generated_at:t-1});
-    const old=await e.put(0,{...fixture(e.hosts[0]),generated_at:t-301});
-    const bad=await e.put(0,"{");
-    const no=await e.put(0,fixture(e.hosts[0]),t,read);
-    const get=await e.status(t,writer(0));
-    const codes=[a.status,b.status,old.status,bad.status,no.status,get.status];
-    assert.deepEqual(codes,[409,409,400,400,401,401]);return {codes};
+    assert.equal((await e.measure("accepted",()=>e.put())).status,204);
+    const a=await e.measure("duplicate",()=>e.put());
+    const b=await e.measure("older",()=>e.put(0,{...fixture(e.hosts[0]),generated_at:t-1}));
+    const old=await e.measure("outside_window",()=>e.put(0,{...fixture(e.hosts[0]),generated_at:t-301}));
+    const bad=await e.measure("malformed",()=>e.put(0,"{"));
+    const no=await e.measure("unauthorized_upload",()=>e.put(0,fixture(e.hosts[0]),t,read));
+    const get=await e.measure("unauthorized_status",()=>e.status(t,writer(0)));
+    const invalid=await e.measure("invalid_schema",()=>e.put(0,{...fixture(e.hosts[0]),schema_version:2}));
+    const cross=await e.measure("cross_host_write_token",()=>e.put(0,fixture(e.hosts[0]),t,writer(1)));
+    const codes=[a.status,b.status,old.status,bad.status,no.status,get.status,invalid.status,cross.status];
+    assert.deepEqual(codes,[409,409,400,400,401,401,400,401]);return {codes};
   });
   await run("concurrent late older write",async e=>{
     e.options.race=true;
@@ -159,22 +174,23 @@ export async function compare(root,mode) {
   });
   await run("storage error quota and no success on failed put",async e=>{
     e.options.readFail=true;
-    const unavailable=await e.status();assert.equal(unavailable.status,503);
-    assert.equal((await e.alert(t)).code,"status_unavailable");
+    const unavailable=await e.measure("failed_read",()=>e.status());assert.equal(unavailable.status,503);
+    assert.equal((await e.measure("failed_alert_read",()=>e.alert(t))).code,"status_unavailable");
+    if(mode!=="d1")assert.equal((await e.measure("failed_ordering_read",()=>e.put())).status,503);
     e.options.readFail=false;e.options.writeFail=true;
-    assert.equal((await e.put()).status,503);
+    assert.equal((await e.measure("failed_write",()=>e.put())).status,503);
     e.options.writeFail=false;
-    const read=await(await e.status()).json();assert.equal(read.hosts[e.hosts[0]].state,"unknown");
+    const read=await(await e.measure("read_after_failed_write",()=>e.status())).json();assert.equal(read.hosts[e.hosts[0]].state,"unknown");
     return {readHttp:503,writeHttp:503,state:"unknown"};
   });
   await run("incident confirmation dedup restart recovery and failed state write",async e=>{
     const bad=(g)=>({...fixture(e.hosts[0]),generated_at:g,containers:{web:false}});
     assert.equal((await e.put(0,bad(t),t)).status,204);
-    assert.equal((await e.alert(t)).code,"quiet");
+    assert.equal((await e.measure("quiet_tick",()=>e.alert(t))).code,"quiet");
     assert.equal((await e.alert(t+60)).code,"quiet");
     assert.equal((await e.put(0,bad(t+120),t+120)).status,204);
     assert.equal((await e.alert(t+120)).code,"accepted");
-    assert.equal((await e.alert(t+121)).code,"interval");
+    assert.equal((await e.measure("rate_limited_tick",()=>e.alert(t+121))).code,"interval");
     assert.equal((await e.alert(t+180)).code,"quiet");
     assert.equal((await e.put(0,{...fixture(e.hosts[0]),generated_at:t+240},t+240)).status,204);
     e.options.alertWriteFail=true;

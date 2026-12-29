@@ -18,6 +18,10 @@ SYSTEMD_DIRECTORY = "/run/credentials/homelab-sentinel-oss.service"
 SYSTEMD_TOKEN = SYSTEMD_DIRECTORY + "/write_token"
 
 
+class UploadError(ValueError):
+    """An attempted HTTPS upload failed. Messages must be safe to log."""
+
+
 def managed_credential(path, info, fd):
     # Ubuntu systemd 255 may use a root-owned 0440 file with a POSIX ACL
     # for the dynamic service UID. Never allow this mode on ordinary files.
@@ -71,10 +75,10 @@ def send_snapshot(config, snapshot):
     try:
         with opener.open(request, timeout=10) as response:
             if response.status != 204:
-                raise ValueError("Unexpected status API response")
+                raise UploadError("Unexpected status API response")
     except urllib.error.HTTPError as error:
         code = error.code
         error.close()
-        raise ValueError(f"Status API rejected upload (HTTP {code})") from None
+        raise UploadError(f"Status API rejected upload (HTTP {code})") from None
     except (OSError, http.client.HTTPException):
-        raise ValueError("Status API unavailable") from None
+        raise UploadError("Status API unavailable") from None

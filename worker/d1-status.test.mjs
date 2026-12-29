@@ -9,8 +9,27 @@ import {d1Status} from "./d1-status.mjs";
 test("D1 route regression scenarios with real local SQLite",async()=>{
   const result=await compare(fileURLToPath(new URL("..",import.meta.url)),"d1");
   assert.equal(result.rows.length,7);
-  assert.equal(result.rows.every(row=>row.kvKeysRead===0&&row.kvPutAttempts===0),true);
-  assert.equal(result.rows.find(row=>row.name==="concurrent late older write").sqliteRowsChanged,1);
+  assert.equal(result.rows.every(row=>row.kvKeysRead===0&&row.kvPutAttempts===0&&
+    row.kvDeleteAttempts===0&&row.kvListAttempts===0),true);
+  const row=name=>result.rows.find(r=>r.name===name);
+  const counts=x=>[x.d1SelectCalls,x.d1UpsertCalls,x.sqliteRowsChanged];
+  assert.equal(row("concurrent late older write").sqliteRowsChanged,1);
+  const ops=row("duplicate older invalid window unauthorized").operations;
+  assert.deepEqual(counts(ops.accepted),[0,1,1]);
+  for(const label of ["duplicate","older"])assert.deepEqual(counts(ops[label]),[0,1,0],label);
+  for(const label of ["outside_window","malformed","unauthorized_upload","unauthorized_status",
+    "invalid_schema","cross_host_write_token"])
+    assert.deepEqual(counts(ops[label]),[0,0,0],label);
+  assert.deepEqual(counts(row("eight hosts and five widget polls")),[5,8,8]);
+  const cycle=row("incident confirmation dedup restart recovery and failed state write");
+  assert.deepEqual(counts(cycle),[7,3,3]);
+  assert.deepEqual([cycle.doGets,cycle.doPuts,cycle.pushBatches],[7,6,2]);
+  const failure=row("storage error quota and no success on failed put").operations;
+  assert.deepEqual(counts(failure.failed_read),[1,0,0]);
+  assert.deepEqual(counts(failure.failed_alert_read),[1,0,0]);
+  assert.deepEqual([failure.failed_alert_read.doGets,failure.failed_alert_read.doPuts,
+    failure.failed_alert_read.pushBatches],[0,0,0]);
+  assert.deepEqual(counts(failure.failed_write),[0,1,0]);
 });
 
 test("stored watermark persists across binding recreation, even if stored payload is unusable",async()=>{

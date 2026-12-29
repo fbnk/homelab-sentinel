@@ -100,6 +100,17 @@ test("history and recovery wire format",()=>{
     storage_status:"warning",backup_status:"ok",timer_status:"ok",monitor_status:"unknown",
     freshness_status:"ok",integrity_status:"unknown"};
   assert.equal(validSnapshot(data,"node-a"),true);
+  const recoveryStatuses=["storage_status","backup_status","timer_status","monitor_status",
+    "freshness_status","integrity_status"];
+  for(const key of recoveryStatuses){
+    const original=data.recovery[key];
+    data.recovery[key]="disabled";
+    assert.equal(validSnapshot(data,"node-a"),key==="monitor_status",key+" disabled enum scope");
+    data.recovery[key]=original;
+  }
+  data.recovery.monitor_status="disabled";
+  assert.equal(validSnapshot(data,"node-a"),true);
+  data.recovery.monitor_status="unknown";
   data.recovery.repository_host="node-b";
   assert.equal(validSnapshot(data,"node-a"),false);
 });
@@ -112,21 +123,59 @@ test("age limits, stale heartbeat and best-effort replay rejection",async()=>{
   const body=await (await status(env,now+541)).json();
   assert.equal(body.hosts["node-a"].state,"stale");
 });
-test("DNS healthy, no owner, multiple owners, failed probe and missing data",async()=>{
-  for(const [a,b,state,reason] of [
-    [snapshot(),snapshot("node-b",false),"healthy",null],
-    [snapshot(),snapshot("node-b",true),"degraded","vip_conflict"],
-    [snapshot("node-a",false),snapshot("node-b",false),"degraded","vip_conflict"],
-    [snapshot(),{...snapshot("node-b",false),infrastructure:{vip_present:false,dns_local:false,keepalived:true}},"degraded","dns_or_keepalived_failed"],
-    [snapshot(),{...snapshot("node-b",false),infrastructure:{vip_present:false}},"unknown","missing_observation"]]){
+test("DNS/VIP: fresh owner, conflict, missing observations and stale members",async()=>{
+  const cases=[
+    {label:"one owner",a:snapshot("node-a",true),b:snapshot("node-b",false),
+      state:"healthy",reason:null,owner:"node-a"},
+    {label:"multiple owners",a:snapshot("node-a",true),b:snapshot("node-b",true),
+      state:"degraded",reason:"vip_conflict",owner:null},
+    {label:"no owner",a:snapshot("node-a",false),b:snapshot("node-b",false),
+      state:"degraded",reason:"vip_conflict",owner:null},
+    {label:"one owner but local DNS failed",a:snapshot("node-a",true),
+      b:{...snapshot("node-b",false),infrastructure:{vip_present:false,dns_local:false,keepalived:true}},
+      state:"degraded",reason:"dns_or_keepalived_failed",owner:"node-a"},
+    {label:"one owner but keepalived failed",a:snapshot("node-a",true),
+      b:{...snapshot("node-b",false),infrastructure:{vip_present:false,dns_local:true,keepalived:false}},
+      state:"degraded",reason:"dns_or_keepalived_failed",owner:"node-a"},
+    {label:"missing DNS probe with complete VIP evidence",a:snapshot("node-a",true),
+      b:{...snapshot("node-b",false),infrastructure:{vip_present:false,keepalived:true}},
+      state:"unknown",reason:"missing_observation",owner:"node-a"},
+    {label:"missing Keepalived observation with complete VIP evidence",a:snapshot("node-a",true),
+      b:{...snapshot("node-b",false),infrastructure:{vip_present:false,dns_local:true}},
+      state:"unknown",reason:"missing_observation",owner:"node-a"},
+    {label:"missing VIP observation",a:snapshot("node-a",true),
+      b:{...snapshot("node-b",false),infrastructure:{dns_local:true,keepalived:true}},
+      state:"unknown",reason:"missing_observation",owner:null},
+    {label:"null VIP observation",a:snapshot("node-a",true),
+      b:{...snapshot("node-b",false),infrastructure:{vip_present:null,dns_local:true,keepalived:true}},
+      state:"unknown",reason:"missing_observation",owner:null}
+  ];
+  for(const item of cases){
     const env=environment();
-    assert.equal((await upload(env,"node-a",one,a)).status,204);
-    assert.equal((await upload(env,"node-b",two,b)).status,204);
-    const body=await (await status(env)).json();
-    assert.equal(body.dns.state,state);
-    assert.equal(body.dns.reason,reason);
-    if(state==="healthy") assert.equal(body.dns.owner,"node-a");
+    assert.equal((await upload(env,"node-a",one,item.a)).status,204,item.label);
+    assert.equal((await upload(env,"node-b",two,item.b)).status,204,item.label);
+    const body=await(await status(env)).json();
+    assert.equal(body.dns.state,item.state,item.label);
+    assert.equal(body.dns.reason,item.reason,item.label);
+    assert.equal(body.dns.owner,item.owner,item.label);
   }
+  const partialConflict=environment();
+  const third="d".repeat(64);
+  partialConflict.WRITE_TOKENS=JSON.stringify({"node-a":one,"node-b":two,"node-c":third});
+  partialConflict.DNS_HOSTS='["node-a","node-b","node-c"]';
+  assert.equal((await upload(partialConflict,"node-a",one,snapshot("node-a",true))).status,204);
+  assert.equal((await upload(partialConflict,"node-b",two,snapshot("node-b",true))).status,204);
+  const thirdData={...snapshot("node-c",null),infrastructure:{dns_local:true,keepalived:true}};
+  assert.equal((await upload(partialConflict,"node-c",third,thirdData)).status,204);
+  const conflict=await(await status(partialConflict)).json();
+  assert.deepEqual(conflict.dns,{state:"degraded",owner:null,reason:"vip_conflict"});
+
+  const env=environment();
+  assert.equal((await upload(env,"node-a",one,snapshot("node-a",true))).status,204);
+  assert.equal((await upload(env,"node-b",two,snapshot("node-b",true))).status,204);
+  const stale=await(await status(env,now+541)).json();
+  assert.equal(stale.hosts["node-a"].state,"stale");
+  assert.deepEqual(stale.dns,{state:"unknown",owner:null,reason:"missing_or_stale_host"});
 });
 test("malformed stored record and backend failure",async()=>{
   const env=environment();
@@ -161,6 +210,8 @@ import "./pushover.test.mjs";
 import "./alert-cycle.test.mjs";
 
 import "./scheduler.test.mjs";
+
+import "./notifications-entry.test.mjs";
 
 test("single-host API: no second host or DNS redundancy required",async()=>{
   const env=environment();

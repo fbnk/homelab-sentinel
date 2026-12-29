@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 from .agent import collect
 from .config import load_config
-from .transport import send_snapshot
+from .transport import UploadError, send_snapshot
 
 
 def main():
@@ -29,6 +29,8 @@ def main():
             print("Status snapshot accepted")
         else:
             print(json.dumps(snapshot, indent=2, allow_nan=False))
+    except UploadError as exc:
+        parser.exit(1, f"sentinel: {exc}\n")
     except (OSError, ValueError) as exc:
         parser.error(str(exc))
 
