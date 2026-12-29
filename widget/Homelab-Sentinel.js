@@ -117,8 +117,10 @@ function health(host) {
   const r=host.data.recovery;
   const rs=r?["storage_status","backup_status","timer_status","monitor_status",
     "freshness_status","integrity_status"].map(k=>r[k]):[];
+  const invalidOrUnknown=rs.some((v,i)=>i===3?
+    !["ok","disabled"].includes(v):v!=="ok"&&!(i===1&&v==="running"));
   return all.bad||rs.some(v=>["error","warning","budget-exceeded"].includes(v))?"degraded":
-    all.unknown||rs.some(v=>v!=="ok"&&v!=="running")?"partial":"fresh";
+    all.unknown||invalidOrUnknown?"partial":"fresh";
 }
 function graphPoints(values,w,h) {
   const valid=values.filter(pct);
