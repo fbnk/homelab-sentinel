@@ -20,6 +20,10 @@ GET /v1/status: read token only. Each configured host has state fresh, stale or 
 
 The DNS summary is optional and currently supports one redundancy group. It is not authoritative network state; timestamps from different hosts need not be simultaneous. KV has eventual consistency and a per-key write rate limit. KV ordering checks are best effort and do not provide atomic replay rejection. The experimental D1 backend provides atomic ordering through a conditional SQL UPSERT. See [KV consistency](https://developers.cloudflare.com/kv/concepts/how-kv-works/) and [write limits](https://developers.cloudflare.com/kv/api/write-key-value-pairs/). One sequential writer per host is assumed. Do not use this preview as the sole source of critical alerts.
 
+## Recovery monitor disabled-state compatibility
+
+See [recovery monitor status semantics](../docs/recovery-monitor-disabled.md) for the exact enum scope, conservative alpha.2 helper upgrade behavior, widget compatibility, and Worker-first rollout/rollback order. The Worker accepts `disabled` only in `recovery.monitor_status`; all other required recovery fields retain their existing validation and alert semantics. Alpha.2 Worker code rejects the new value.
+
 ## Offline tests
 
 Run from the repository root:
