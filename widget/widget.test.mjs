@@ -57,15 +57,19 @@ test("widget: preserves zero and unknown metrics, partial checks are not green",
 test("widget: disabled is neutral only for optional recovery monitor",()=>{
   const a=context(),good={storage_status:"ok",backup_status:"ok",timer_status:"ok",
     monitor_status:"disabled",freshness_status:"ok",integrity_status:"ok"};
-  const d=payload();d.hosts.server.data.recovery=good;
+  const d=payload();d.hosts.server.data.containers={web:true};d.hosts.server.data.targets={http:true};
+  d.hosts.server.data.recovery=good;
   assert.equal(a.health(a.model(d,now).hosts[0]),"fresh");
   for(const key of Object.keys(good)){
-    const changed=payload();changed.hosts.server.data.recovery={...good,[key]:"unknown"};
+    const changed=payload();changed.hosts.server.data.containers={web:true};changed.hosts.server.data.targets={http:true};
+    changed.hosts.server.data.recovery={...good,[key]:"unknown"};
     assert.equal(a.health(a.model(changed,now).hosts[0]),"partial",key+" unknown");
-    const failed=payload();failed.hosts.server.data.recovery={...good,[key]:"error"};
+    const failed=payload();failed.hosts.server.data.containers={web:true};failed.hosts.server.data.targets={http:true};
+    failed.hosts.server.data.recovery={...good,[key]:"error"};
     assert.equal(a.health(a.model(failed,now).hosts[0]),"degraded",key+" error");
     if(key!=="monitor_status"){
-      const disabled=payload();disabled.hosts.server.data.recovery={...good,[key]:"disabled"};
+      const disabled=payload();disabled.hosts.server.data.containers={web:true};disabled.hosts.server.data.targets={http:true};
+      disabled.hosts.server.data.recovery={...good,[key]:"disabled"};
       assert.equal(a.health(a.model(disabled,now).hosts[0]),"partial",key+" disabled");
     }
   }
