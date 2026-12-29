@@ -40,6 +40,8 @@ const PALETTE = ["#00FFFF","#FFB000","#A78BFA","#74D99A"];
 const HOST = /^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$/;
 const HEX = /^#[a-fA-F0-9]{6}$/;
 const TOKEN = /^[a-f0-9]{64}$/;
+const MAX_HOST_COLORS = 32;
+const MAX_HOST_COLOR_JSON = 8192;
 const obj = x => x !== null && typeof x === "object" && !Array.isArray(x);
 const own = (x,k) => Object.prototype.hasOwnProperty.call(x,k);
 const pct = x => typeof x === "number" && Number.isFinite(x) && x>=0 && x<=100;
@@ -56,12 +58,33 @@ function origin(value) {
     (match[2] && (+match[2]<1||+match[2]>65535))) return null;
   return "https://"+match[1].toLowerCase()+(match[2]?":"+Number(match[2]):"");
 }
+function hostColorMap(value) {
+  if(!obj(value)||Object.keys(value).length>MAX_HOST_COLORS)
+    throw Error("Invalid host colors");
+  const result=Object.create(null);
+  for(const [name,tone] of Object.entries(value)){
+    if(!HOST.test(name)||typeof tone!=="string"||!HEX.test(tone))
+      throw Error("Invalid host colors");
+    result[name]=tone;
+  }
+  return result;
+}
+function parseHostColors(raw) {
+  if(typeof raw!=="string"||raw.length>MAX_HOST_COLOR_JSON)
+    throw Error("Invalid host colors");
+  return hostColorMap(raw.trim()?JSON.parse(raw):{});
+}
+function hostAccent(prefs,name,fallback) {
+  const map=own(prefs,"hostColors")?prefs.hostColors:null;
+  return obj(map)&&own(map,name)?map[name]:fallback;
+}
 function settings(value) {
   if (!obj(value) || !origin(value.origin) || typeof value.token!=="string" ||
       !TOKEN.test(value.token) || typeof value.color!=="string" || !HEX.test(value.color))
     throw Error("Invalid configuration");
   return {origin:origin(value.origin),token:value.token,color:value.color,
-    lang:value.lang==="de"?"de":"en"};
+    lang:value.lang==="de"?"de":"en",
+    hostColors:hostColorMap(own(value,"hostColors")?value.hostColors:{})};
 }
 function mapChecks(value,limit) {
   if (!obj(value) || Object.keys(value).length>limit) throw Error("Invalid response");
@@ -448,12 +471,12 @@ function render(view,family,prefs,selector="",demo=false) {
   if(!hosts.length){txt(w,tr("No snapshot",lang),12,C.muted);w.addSpacer();line(w,tr("Read only",lang),clockTime(view.at),C.muted,9);return w;}
   const multi=hosts.length>1&&family!=="small";
   if(!multi){
-    single(w,hosts[0],family,prefs.color,lang);
+    single(w,hosts[0],family,hostAccent(prefs,hosts[0].name,prefs.color),lang);
     if(hosts.length>1)txt(w,"+"+(hosts.length-1)+" "+tr("more",lang),9,C.muted);
   } else {
     const row=stack(w,true);
-    compactCard(row,hosts[0],prefs.color,lang);row.addSpacer(7);
-    compactCard(row,hosts[1],PALETTE[1],lang);
+    compactCard(row,hosts[0],hostAccent(prefs,hosts[0].name,prefs.color),lang);row.addSpacer(7);
+    compactCard(row,hosts[1],hostAccent(prefs,hosts[1].name,PALETTE[1]),lang);
     if(hosts.length>2){w.addSpacer(5);txt(w,"+"+(hosts.length-2)+" "+tr("more",lang),10,C.muted);}
     if(family==="large"){
       if(view.dns){w.addSpacer(7);const dns=view.dns;
@@ -497,21 +520,51 @@ async function fetchModel(prefs){
   return model(JSON.parse(raw));
 }
 async function setup(){
+  // Retain local appearance preferences on connection reconfiguration. A
+  // damaged or missing old setting must not prevent entering a new connection.
+  let previous;try{previous=loadPrefs();}catch{}
   const a=new Alert();a.title="Homelab Sentinel OSS";
   a.message="Enter your own HTTPS Worker origin and its dedicated READ_TOKEN. No write token. The settings stay in Scriptable Keychain.";
   a.addTextField("https://your-worker.example.com","");
   a.addSecureTextField("Read token (64 hex characters)","");
-  a.addTextField("Host color (#RRGGBB)","#00FFFF");
-  a.addTextField("Language (en/de)","en");a.addAction("Verify and save");a.addCancelAction("Cancel");
+  a.addTextField("Host color (#RRGGBB)",previous?.color||PALETTE[0]);
+  a.addTextField("Language (en/de)",previous?.lang||"en");a.addAction("Verify and save");a.addCancelAction("Cancel");
   if(await a.presentAlert()!==0)return;
   try{
     const p=settings({origin:a.textFieldValue(0),token:a.textFieldValue(1).trim(),
-      color:a.textFieldValue(2).trim(),lang:a.textFieldValue(3).trim().toLowerCase()});
+      color:a.textFieldValue(2).trim(),lang:a.textFieldValue(3).trim().toLowerCase(),
+      hostColors:previous?.hostColors||{}});
     await fetchModel(p);Keychain.set(KEY,JSON.stringify(p));
     const ok=new Alert();ok.title="Connected";ok.message="Read-only API verified. Settings saved.";ok.addAction("OK");await ok.presentAlert();
   }catch{
     const fail=new Alert();fail.title="Setup failed";fail.message="Check HTTPS origin, read token and API availability. Previous settings were not changed.";fail.addAction("OK");await fail.presentAlert();
   }
+}
+async function configureColors(){
+  let previous;try{previous=loadPrefs();}catch{}
+  if(!previous){
+    const missing=new Alert();missing.title="No saved connection";
+    missing.message="Run Configure connection first.";missing.addAction("OK");
+    await missing.presentAlert();return;
+  }
+  const a=new Alert();a.title="Configure host colors";
+  a.message='Use exact host identifiers and #RRGGBB colors, e.g. {"node-a":"#00FFFF","node-b":"#FFB000"}. Blank or {} clears overrides. Host colors do not change status colors.';
+  a.addTextField("Fallback color (#RRGGBB)",previous.color);
+  a.addTextField("Per-host colors (JSON)",JSON.stringify(previous.hostColors));
+  a.addAction("Save colors");a.addCancelAction("Cancel");
+  if(await a.presentAlert()!==0)return;
+  try{
+    const p=settings({...previous,color:a.textFieldValue(0).trim(),
+      hostColors:parseHostColors(a.textFieldValue(1))});
+    // Appearance only: retain the existing origin, language and READ_TOKEN.
+    // No API request, token input or token display is necessary.
+    Keychain.set(KEY,JSON.stringify(p));
+  }catch{
+    const fail=new Alert();fail.title="Colors not saved";
+    fail.message="Enter a valid #RRGGBB fallback and a JSON object with up to 32 host identifiers and #RRGGBB values.";
+    fail.addAction("OK");await fail.presentAlert();return;
+  }
+  const ok=new Alert();ok.title="Colors saved";ok.addAction("OK");await ok.presentAlert();
 }
 function demoModel(multi=false){
   const now=Math.floor(Date.now()/1000),end=Math.floor(now/1800)*1800;
@@ -541,10 +594,12 @@ async function main(){
   const menu=new Alert();menu.title="Homelab Sentinel OSS";
   menu.addAction("Configure connection");menu.addAction("Live preview");
   menu.addAction("Demo · Single host");menu.addAction("Demo · Multi host");
+  menu.addAction("Configure host colors");
   menu.addDestructiveAction("Remove saved connection");menu.addCancelAction("Cancel");
   const choice=await menu.presentSheet();
   if(choice===0)await setup();
-  if(choice===4){
+  if(choice===4)await configureColors();
+  if(choice===5){
     const confirm=new Alert();confirm.title="Remove OSS connection?";confirm.addDestructiveAction("Remove");confirm.addCancelAction("Cancel");
     if(await confirm.presentAlert()===0&&Keychain.contains(KEY))Keychain.remove(KEY);
   }

@@ -30,6 +30,18 @@ Run the script again and choose Configure connection. Enter the HTTPS origin of 
 
 Choose Live preview to inspect the data. To place it on the home screen, add a Scriptable widget and select your new script. An optional widget parameter equal to a host identifier selects that host. Without a parameter, small displays the first host, medium/large display at most two hosts (remaining hosts are counted). A single-host selection uses the full single-host design. Remove saved connection deletes only this OSS widget's configuration.
 
+## Per-host accents
+
+After connecting, run the script in Scriptable and choose **Configure host colors**. The first field is the existing fallback accent. The second field accepts a JSON object mapping exact host identifiers to six-digit hex colors. For example, assign two hosts cyan and amber:
+
+    {"node-a":"#00FFFF","node-b":"#FFB000"}
+
+Replace the example identifiers with the actual identifiers from your own API. Host identifiers are case-sensitive, use 1–63 letters/digits/dots/underscores/hyphens, and must start with a letter or digit. Values must be strings of the form `#RRGGBB`. Up to 32 entries and 8,192 input characters are supported. Unknown/unmapped host identifiers do not affect other hosts. Clear the override field or enter `{}` to restore the previous positional color behavior.
+
+Select **Save colors** to save only your appearance preferences in the same local Keychain entry. You do not need to enter your read token again, and this action does not contact the Worker. Invalid input or cancellation leaves saved settings unchanged. Existing connections without a per-host map remain compatible; reconfiguring the connection retains existing color overrides.
+
+Explicit host colors follow the corresponding identifier in every supported size, regardless of host position and whether a widget parameter selects that host. Unmapped hosts use the existing fallback: the first displayed host (including a selected host) uses the fallback accent, the second displayed host uses amber. Colors affect existing host accent elements (wordmarks and the compact cards' fresh metric bars and CPU chart); status indicators, stale-data muting, and single-host CPU/RAM chart colors remain independent. Host order and layout are unchanged.
+
 ## Display semantics
 
 The bottom-right clock shows the time of the last successful API response (local device time), not the collector heartbeat timestamp. The snapshot age is shown separately. Demo mode displays its synthetic response time.
@@ -43,7 +55,7 @@ The bottom-right clock shows the time of the last successful API response (local
 
 ## Preview limitations
 
-The first host accent is configurable; the second defaults to amber. Per-host customization, hardware labels and custom service aliases are not yet exposed. English is the default, with German display labels as an option; setup menus remain English. Host wordmarks use local vector outlines derived from the Orbitron Bold (weight 700) (SIL OFL 1.1); the full upstream copyright and license are embedded next to the outline data in the standalone script. Source: googlefonts/orbitron-vf, fonts/ttf/Orbitron-Bold.ttf, blob 8bb4383b73d0d105383ecd1f1a0b42617107c2e7. No runtime font download or installation. Long host identifiers or unavailable drawing APIs fall back to the system font. Other text uses system fonts. The original widgets remain separate. Node tests use mocked Scriptable APIs and cannot establish actual iOS typography, fit, refresh or networking behavior.
+Hardware labels and custom service aliases are not yet exposed. Per-host accent editing and color rendering have offline mocked API coverage; acceptance on actual iOS/Scriptable remains pending. English is the default, with German display labels as an option; setup menus remain English. Host wordmarks use local vector outlines derived from the Orbitron Bold (weight 700) (SIL OFL 1.1); the full upstream copyright and license are embedded next to the outline data in the standalone script. Source: googlefonts/orbitron-vf, fonts/ttf/Orbitron-Bold.ttf, blob 8bb4383b73d0d105383ecd1f1a0b42617107c2e7. No runtime font download or installation. Long host identifiers or unavailable drawing APIs fall back to the system font. Other text uses system fonts. The original widgets remain separate. Node tests use mocked Scriptable APIs and cannot establish actual iOS typography, fit, refresh or networking behavior.
 
 Run from repository root:
 
