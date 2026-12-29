@@ -111,16 +111,33 @@ function counts(entries) {
   return {ok:entries.filter(e=>e[1]===true).length,total:entries.length,
     bad:entries.filter(e=>e[1]===false).length,unknown:entries.filter(e=>e[1]===null).length};
 }
+function recoveryState(r) {
+  if(!obj(r))return "unknown";
+  const fields=["storage_status","backup_status","timer_status","monitor_status",
+    "freshness_status","integrity_status"];
+  if(!fields.every(k=>own(r,k)&&typeof r[k]==="string"))return "unknown";
+  const allowed={
+    storage_status:["ok","warning","budget-exceeded","unknown"],
+    backup_status:["ok","running","error","unknown"],
+    timer_status:["ok","error","unknown"],
+    monitor_status:["ok","error","unknown","disabled"],
+    freshness_status:["ok","warning","unknown"],
+    integrity_status:["ok","warning","unknown"]
+  };
+  if(!fields.every(k=>allowed[k].includes(r[k])))return "unknown";
+  if(fields.some(k=>["error","warning","budget-exceeded"].includes(r[k])))return "bad";
+  // A running backup is known in-progress, not an all-clear for alert resolution.
+  const required=["storage_status","backup_status","timer_status","freshness_status","integrity_status"];
+  const requiredKnown=required.every(k=>r[k]==="ok"||(k==="backup_status"&&r[k]==="running"));
+  const monitorKnown=r.monitor_status==="ok"||r.monitor_status==="disabled";
+  return requiredKnown&&monitorKnown?"good":"unknown";
+}
 function health(host) {
   if(host.state!=="fresh") return host.state;
   const all=counts([...host.data.containers,...host.data.targets]);
-  const r=host.data.recovery;
-  const rs=r?["storage_status","backup_status","timer_status","monitor_status",
-    "freshness_status","integrity_status"].map(k=>r[k]):[];
-  const invalidOrUnknown=rs.some((v,i)=>i===3?
-    !["ok","disabled"].includes(v):v!=="ok"&&!(i===1&&v==="running"));
-  return all.bad||rs.some(v=>["error","warning","budget-exceeded"].includes(v))?"degraded":
-    all.unknown||invalidOrUnknown?"partial":"fresh";
+  const recovery=recoveryState(host.data.recovery);
+  return all.bad||recovery==="bad"?"degraded":
+    all.unknown||recovery==="unknown"?"partial":"fresh";
 }
 function graphPoints(values,w,h) {
   const valid=values.filter(pct);
@@ -365,12 +382,10 @@ function serviceList(parent,host,l,max=8) {
 }
 function recoveryLine(parent,host,l) {
   const r=host.data?.recovery;if(!r)return;
-  const fields=["storage_status","backup_status","timer_status","monitor_status","freshness_status","integrity_status"];
-  const bad=fields.some(k=>["error","warning","budget-exceeded"].includes(r[k]));
-  const known=fields.every(k=>r[k]==="ok"||r[k]==="running");
+  const state=recoveryState(r);
   parent.addSpacer(5);
-  line(parent,tr("RECOVERY",l),tr(bad?"DEGRADED":known?"HEALTHY":"UNKNOWN",l),
-    host.state!=="fresh"?C.muted:bad?C.warn:known?C.good:C.unknown);
+  line(parent,tr("RECOVERY",l),tr(state==="bad"?"DEGRADED":state==="good"?"HEALTHY":"UNKNOWN",l),
+    host.state!=="fresh"?C.muted:state==="bad"?C.warn:state==="good"?C.good:C.unknown);
 }
 function single(parent,host,family,tone,l) {
   hostHead(parent,host,tone,l);
