@@ -6,9 +6,11 @@ const aggregate = values => values.includes(false) ? "bad" :
 function recoveryState(r) {
   if (!r) return "unknown";
   const values = [r.storage_status, r.backup_status, r.timer_status,
-    r.monitor_status, r.freshness_status, r.integrity_status];
-  if (values.some(v => ["warning", "error", "budget-exceeded"].includes(v))) return "bad";
-  return values.every(v => v === "ok") ? "good" : "unknown";
+    r.freshness_status, r.integrity_status];
+  if (values.some(v => ["warning", "error", "budget-exceeded"].includes(v)) ||
+      r.monitor_status === "error") return "bad";
+  const monitorValid = r.monitor_status === "ok" || r.monitor_status === "disabled";
+  return monitorValid && values.every(v => v === "ok") ? "good" : "unknown";
 }
 
 export function observations(status, dnsMembers = []) {
