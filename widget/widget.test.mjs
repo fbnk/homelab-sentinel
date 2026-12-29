@@ -24,7 +24,7 @@ function context(extra={},outlines=false){
     Font:{systemFont:noop,semiboldSystemFont:noop},...extra
   });
   vm.runInContext(source.replace(/\nawait main\(\);\s*$/,"")+
-    "\nglobalThis.api={origin,settings,model,counts,health,graphPoints,render,demoModel,fetchModel,wordmark,clockTime,WORDMARK_GLYPHS};",ctx);
+    "\nglobalThis.api={origin,settings,model,counts,recoveryState,health,graphPoints,render,demoModel,fetchModel,wordmark,clockTime,WORDMARK_GLYPHS};",ctx);
   return ctx.api;
 }
 const p={color:"#00FFFF",lang:"en"};
@@ -76,6 +76,53 @@ test("widget: disabled is neutral only for optional recovery monitor",()=>{
   const missing=payload();missing.hosts.server.data.recovery={...good};
   delete missing.hosts.server.data.recovery.integrity_status;
   assert.equal(a.health(a.model(missing,now).hosts[0]),"partial");
+});
+
+test("widget: recovery aggregation is consistent in large single and multi-host renders",()=>{
+  const a=context(),good={storage_status:"ok",backup_status:"ok",timer_status:"ok",
+    monitor_status:"disabled",freshness_status:"ok",integrity_status:"ok"};
+  for(const multi of [false,true]){
+    const m=a.demoModel(multi);
+    for(const host of m.hosts)host.data.recovery={...good};
+    const rendered=texts(a.render(m,"large",p));
+    assert.ok(rendered.includes("RECOVERY"));
+    assert.ok(rendered.includes("HEALTHY"));
+    for(const host of m.hosts){
+      host.data.recovery={...good,monitor_status:"unknown"};
+    }
+    assert.ok(texts(a.render(m,"large",p)).includes("UNKNOWN"));
+    for(const host of m.hosts)host.data.recovery={...good,monitor_status:"running"};
+    assert.ok(texts(a.render(m,"large",p)).includes("UNKNOWN"),
+      "running is not valid for monitor_status");
+    for(const host of m.hosts)host.data.recovery={...good,backup_status:"running"};
+    assert.ok(texts(a.render(m,"large",p)).includes("HEALTHY"),
+      "running is accepted only for backup_status by widget semantics");
+    for(const host of m.hosts)host.data.recovery={...good,backup_status:"disabled"};
+    assert.ok(texts(a.render(m,"large",p)).includes("UNKNOWN"));
+    for(const host of m.hosts){
+      host.data.recovery={...good};delete host.data.recovery.integrity_status;
+    }
+    assert.ok(texts(a.render(m,"large",p)).includes("UNKNOWN"));
+  }
+});
+
+test("widget: recovery rejects unknown enum values and every required field",()=>{
+  const a=context(),good={storage_status:"ok",backup_status:"ok",timer_status:"ok",
+    monitor_status:"disabled",freshness_status:"ok",integrity_status:"ok"};
+  assert.equal(a.recoveryState(good),"good");
+  assert.equal(a.recoveryState({...good,backup_status:"running"}),"good");
+  for(const key of Object.keys(good)){
+    assert.equal(a.recoveryState({...good,[key]:"unknown"}),"unknown",key+" unknown");
+    assert.equal(a.recoveryState({...good,[key]:"invalid"}),"unknown",key+" invalid");
+    if(key!=="monitor_status"){
+      assert.equal(a.recoveryState({...good,[key]:"disabled"}),"unknown",key+" disabled");
+    }
+  }
+  assert.equal(a.recoveryState({...good,monitor_status:"running"}),"unknown");
+  assert.equal(a.recoveryState({...good,timer_status:"running"}),"unknown");
+  const missing={...good};delete missing.backup_status;
+  assert.equal(a.recoveryState(missing),"unknown");
+  assert.equal(a.recoveryState(null),"unknown");
 });
 
 test("widget: freshness is independently checked and stale data not labeled online",()=>{
