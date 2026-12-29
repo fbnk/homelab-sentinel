@@ -68,6 +68,21 @@ test("widget: missing history produces no fabricated chart, gaps split paths",()
   assert.equal(groups.length,2);assert.equal(groups[0].length,2);
   assert.ok(groups.flat().every(([x,y])=>Number.isFinite(x)&&Number.isFinite(y)));
 });
+test("widget: DNS group states and VIP owner render without inventing an owner",()=>{
+  const a=context(),m=a.demoModel(true);
+  for(const [state,owner,label] of [
+    ["healthy","node-a","HEALTHY"],
+    ["degraded",null,"DEGRADED"],
+    ["unknown",null,"UNKNOWN"]
+  ]){
+    m.dns={state,owner,reason:null};
+    const rendered=texts(a.render(m,"large",p));
+    assert.ok(rendered.includes(label),state);
+    assert.equal(rendered.some(t=>t.startsWith("VIP · ")),owner!==null,state);
+    if(owner)assert.ok(rendered.includes("VIP · "+owner));
+  }
+});
+
 test("widget: single and multi demo render all sizes without network or Keychain",()=>{
   const a=context();
   for(const multi of [false,true])for(const family of ["small","medium","large"]){
