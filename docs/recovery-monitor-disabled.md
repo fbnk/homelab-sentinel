@@ -56,11 +56,28 @@ before enabling the new collector/helper output:
 Rollback in reverse compatibility order:
 
 1. Roll back the collector/helper first, so it stops emitting `disabled`.
-2. Verify the collector/helper now emits the legacy `unknown` representation.
-3. Only then roll back the Worker to alpha.2.
-4. The widget can be rolled back after the collector/Worker rollback; doing so
+2. For **every affected host**, publish a newly generated alpha.2-compatible
+   snapshot through the still-upgraded Worker. A local helper run alone is not
+   sufficient evidence: the compatible snapshot must be accepted by the
+   Worker POST endpoint.
+3. Read the status API back and verify that each affected host returns the
+   newly stored compatible snapshot, with no `monitor_status: "disabled"`.
+   Verify this from the actual GET response, not only from local files or a
+   successful POST response. Repeat for every configured host; do not assume
+   KV expiry will remove older values.
+4. Only after all hosts pass POST acceptance and GET readback may the Worker
+   be rolled back to alpha.2. If any host is missing, stale in the sense of
+   not replaced by the newly accepted compatible snapshot, inaccessible, or
+   still returns a disabled value, **do not downgrade the Worker**.
+5. The widget can be rolled back after the collector/Worker rollback; doing so
    only restores the older conservative partial-health display.
 
-Do not roll back the Worker while a new collector can still publish
+This readback gate is required because alpha.2 `validEnvelope()` rejects a
+stored snapshot containing `monitor_status: "disabled"` when serving GET,
+even if the record is old/stale. KV has no TTL in this deployment, so an old
+disabled record must not be assumed to disappear. The new Worker must remain
+in place until every host's stored value has been replaced and verified.
+
+Do not roll back the Worker while any stored snapshot can still contain
 `disabled`; alpha.2 rejects that input. No schema-key migration, history
 backfill or synthetic recovery observation is performed.
