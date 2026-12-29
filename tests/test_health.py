@@ -171,6 +171,23 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(list(self.path.iterdir()), [self.file])
         self.assertEqual(health.read_health_status(self.cfg, NOW+121), health.defaults(self.cfg))
 
+    @patch("sentinel.health.unit_status", return_value="ok")
+    def test_stale_helper_snapshot_keeps_required_recovery_unknown(self, unit):
+        recovery = Recovery(enabled=True, source_host="peer", state_directory=str(self.path),
+                            backup_service="backup.service", backup_timer="backup.timer")
+        cfg = Config("test", helper_directory=str(self.path), helper_owner_uid=os.geteuid(),
+                     recovery=recovery)
+        health.write_health_status(cfg, NOW)
+        original = json.loads(self.file.read_text())
+        self.assertEqual(original["recovery"]["monitor_status"], "disabled")
+        original["generated_at"] = NOW - 121
+        self.file.write_text(json.dumps(original))
+        fields, targets, data = health.read_health_status(cfg, NOW)
+        self.assertEqual(data["monitor_status"], "disabled")
+        self.assertEqual(data["storage_status"], "unknown")
+        self.assertEqual(data["backup_status"], "unknown")
+        self.assertEqual(data["freshness_status"], "unknown")
+
     @patch("sentinel.health.service_active", return_value=True)
     def test_invalid_snapshot(self, active):
         health.write_health_status(self.cfg, NOW)
