@@ -65,6 +65,8 @@ The Pushover adapter uses manual redirect handling for compatibility with older 
 
 ## Capacity and optional bulk reads
 
+See the [status storage operation budget](../docs/kv-capacity.md) for offline regression counts, normal and scheduled-read costs, daily Free plan estimates, and the isolated validation checklist.
+
 KV is the default. Budget a write per accepted heartbeat, even if health fields
 do not change, plus one ordering read before each valid upload and one read per
 configured host for an authenticated status view. Use the complete UTC day and
