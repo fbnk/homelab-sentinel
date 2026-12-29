@@ -100,7 +100,8 @@ function model(payload,now=Math.floor(Date.now()/1000)) {
     return {name,state:r.state==="stale"||age>540?"stale":"fresh",age,
       data:{metrics:m,cpu:history(d.history.cpu),ram:history(d.history.ram),
         containers:mapChecks(d.containers,256),targets:mapChecks(d.targets,64),
-        recovery:obj(d.recovery)?d.recovery:null}};
+         // Absence is neutral. A malformed present value remains observable as unknown.
+         recovery:own(d,"recovery")?(obj(d.recovery)?d.recovery:{}):null}};
   });
   const dns=payload.dns;
   if (dns!==null&&(!obj(dns)||!["healthy","degraded","unknown"].includes(dns.state)||

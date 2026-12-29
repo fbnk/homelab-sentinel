@@ -75,6 +75,30 @@ test("widget: absent optional recovery stays neutral; malformed present recovery
   }
 });
 
+test("widget: wire model distinguishes absent recovery from every invalid present type",()=>{
+  const a=context();
+  for(const multi of [false,true]){
+    const d=payload();
+    d.hosts.server.data.containers={web:true};d.hosts.server.data.targets={http:true};
+    if(multi){
+      d.hosts.second=structuredClone(d.hosts.server);
+      d.hosts.second.data.host="second";
+    }
+    const absent=a.model(d,now);
+    assert.ok(absent.hosts.every(h=>a.health(h)==="fresh"));
+    assert.ok(!texts(a.render(absent,"large",p)).includes("RECOVERY"));
+    for(const value of [null,[],"disabled",false,0,{}, {monitor_status:"disabled"}]){
+      const malformed=structuredClone(d);
+      for(const row of Object.values(malformed.hosts))row.data.recovery=value;
+      const m=a.model(malformed,now);
+      assert.ok(m.hosts.every(h=>a.health(h)==="partial"),JSON.stringify(value));
+      const rendered=texts(a.render(m,"large",p));
+      assert.equal(rendered.filter(t=>t==="UNKNOWN").length,m.hosts.length);
+      assert.ok(!rendered.includes("HEALTHY"));
+    }
+  }
+});
+
 test("widget: disabled is neutral only for optional recovery monitor",()=>{
   const a=context(),good={storage_status:"ok",backup_status:"ok",timer_status:"ok",
     monitor_status:"disabled",freshness_status:"ok",integrity_status:"ok"};
