@@ -54,6 +54,26 @@ test("widget: preserves zero and unknown metrics, partial checks are not green",
   const t=texts(a.render(m,"large",p));
   assert.ok(t.includes("0%"));assert.ok(t.includes("—"));assert.ok(t.includes("PARTIAL")||t.includes("● PARTIAL"));
 });
+test("widget: disabled is neutral only for optional recovery monitor",()=>{
+  const a=context(),good={storage_status:"ok",backup_status:"ok",timer_status:"ok",
+    monitor_status:"disabled",freshness_status:"ok",integrity_status:"ok"};
+  const d=payload();d.hosts.server.data.recovery=good;
+  assert.equal(a.health(a.model(d,now).hosts[0]),"fresh");
+  for(const key of Object.keys(good)){
+    const changed=payload();changed.hosts.server.data.recovery={...good,[key]:"unknown"};
+    assert.equal(a.health(a.model(changed,now).hosts[0]),"partial",key+" unknown");
+    const failed=payload();failed.hosts.server.data.recovery={...good,[key]:"error"};
+    assert.equal(a.health(a.model(failed,now).hosts[0]),"degraded",key+" error");
+    if(key!=="monitor_status"){
+      const disabled=payload();disabled.hosts.server.data.recovery={...good,[key]:"disabled"};
+      assert.equal(a.health(a.model(disabled,now).hosts[0]),"partial",key+" disabled");
+    }
+  }
+  const missing=payload();missing.hosts.server.data.recovery={...good};
+  delete missing.hosts.server.data.recovery.integrity_status;
+  assert.equal(a.health(a.model(missing,now).hosts[0]),"partial");
+});
+
 test("widget: freshness is independently checked and stale data not labeled online",()=>{
   const a=context(),d=payload();d.hosts.server.data.generated_at=now-600;
   const m=a.model(d,now);
