@@ -106,6 +106,32 @@ class RecoveryTests(unittest.TestCase):
         (self.path / "last-success").chmod(0o664)
         self.assertIsNone(health.recovery_observations(self.cfg, "test", NOW)["last_success"])
 
+    def test_optional_monitor_disabled_and_legacy_unknown(self):
+        current = health.recovery_defaults(self.cfg, "test")
+        self.assertEqual(current["monitor_status"], "disabled")
+        # Alpha.2 helper snapshots used unknown when the optional monitor was absent.
+        legacy = dict(current, monitor_status="unknown")
+        self.assertTrue(health.validate_observations(self.cfg, {}, {}, legacy, NOW))
+        self.assertEqual(legacy["monitor_status"], "unknown")
+
+    def test_disabled_monitor_rejected_when_monitor_is_configured(self):
+        configured = Recovery(
+            enabled=True, source_host="peer", state_directory=str(self.path),
+            backup_service="test.service", backup_timer="test.timer", budget_bytes=100,
+            monitor_service="monitor.service", monitor_timer="monitor.timer")
+        data = health.recovery_defaults(configured, "test")
+        self.assertEqual(data["monitor_status"], "unknown")
+        self.assertFalse(health.validate_observations(
+            Config("test", recovery=configured), {}, {}, dict(data, monitor_status="disabled"), NOW))
+        self.assertTrue(health.validate_observations(
+            Config("test", recovery=configured), {}, {}, data, NOW))
+
+    def test_missing_required_recovery_field_is_rejected(self):
+        data = health.recovery_defaults(self.cfg, "test")
+        data.pop("backup_status")
+        self.assertFalse(health.validate_observations(
+            Config("test", recovery=self.cfg), {}, {}, data, NOW))
+
     def test_budget_boundaries(self):
         self.assertEqual([health.storage_status(n, 100) for n in (None, 79, 80, 100)],
                          ["unknown", "ok", "warning", "budget-exceeded"])
