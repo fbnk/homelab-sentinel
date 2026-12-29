@@ -135,7 +135,8 @@ function recoveryState(r) {
 function health(host) {
   if(host.state!=="fresh") return host.state;
   const all=counts([...host.data.containers,...host.data.targets]);
-  const recovery=recoveryState(host.data.recovery);
+  // Recovery is optional: absence is neutral, but a present malformed object is not.
+  const recovery=host.data.recovery===null?"good":recoveryState(host.data.recovery);
   return all.bad||recovery==="bad"?"degraded":
     all.unknown||recovery==="unknown"?"partial":"fresh";
 }
