@@ -111,7 +111,8 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(current["monitor_status"], "disabled")
         # Alpha.2 helper snapshots used unknown when the optional monitor was absent.
         legacy = dict(current, monitor_status="unknown")
-        self.assertTrue(health.validate_observations(self.cfg, {}, {}, legacy, NOW))
+        self.assertTrue(health.validate_observations(
+            Config("test", recovery=self.cfg), {}, {}, legacy, NOW))
         self.assertEqual(legacy["monitor_status"], "unknown")
 
     def test_disabled_monitor_rejected_when_monitor_is_configured(self):
