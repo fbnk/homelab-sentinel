@@ -36,14 +36,14 @@ evaluated as a complete VIP election.
 | Two or more fresh members report the VIP present | `degraded` (`vip_conflict`) | none |
 | Every fresh member reports VIP absent | `degraded` (`vip_conflict`) | none |
 | Exactly one VIP owner, but any observed DNS or Keepalived check is false | `degraded` (`dns_or_keepalived_failed`) | observed VIP owner |
-| Exactly one VIP owner, but any required VIP/DNS/Keepalived observation is missing or null | `unknown` (`missing_observation`) | observed VIP owner, if known |
+| Exactly one VIP owner, but any required VIP/DNS/Keepalived observation is missing or null | `unknown` (`missing_observation`) | none (uniqueness is unproven) |
 | Exactly one VIP owner and every member reports DNS and Keepalived true | `healthy` | observed VIP owner |
 
-A conflict with two observed VIP owners is decisive even if another member's
-VIP observation is unavailable. By contrast, one observed owner plus an
-unobserved member cannot establish uniqueness and remains unknown. Staleness
-takes precedence over partial-group conflict inference: if any member snapshot
-is not fresh, the group is unknown.
+A conflict with two observed VIP owners is decisive even if another fresh
+member's VIP observation is unavailable. By contrast, one observed owner plus
+an unobserved member cannot establish uniqueness and remains unknown, with no
+owner returned. Staleness takes precedence over partial-group conflict
+inference: if any member snapshot is not fresh, the group is unknown.
 
 A false DNS or Keepalived check is degraded even when VIP ownership is
 otherwise unambiguous. Missing evidence is never treated as healthy.
