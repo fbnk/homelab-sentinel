@@ -128,7 +128,7 @@ test("DNS/VIP: fresh owner, conflict, missing observations and stale members",as
       state:"degraded",reason:"dns_or_keepalived_failed",owner:"node-a"},
     {label:"missing VIP observation",a:snapshot("node-a",true),
       b:{...snapshot("node-b",false),infrastructure:{dns_local:true,keepalived:true}},
-      state:"unknown",reason:"missing_observation",owner:"node-a"},
+      state:"unknown",reason:"missing_observation",owner:null},
     {label:"null VIP observation",a:snapshot("node-a",true),
       b:{...snapshot("node-b",false),infrastructure:{vip_present:null,dns_local:true,keepalived:true}},
       state:"unknown",reason:"missing_observation",owner:"node-a"}
@@ -142,6 +142,17 @@ test("DNS/VIP: fresh owner, conflict, missing observations and stale members",as
     assert.equal(body.dns.reason,item.reason,item.label);
     assert.equal(body.dns.owner,item.owner,item.label);
   }
+  const partialConflict=environment();
+  const third="d".repeat(64);
+  partialConflict.WRITE_TOKENS=JSON.stringify({"node-a":one,"node-b":two,"node-c":third});
+  partialConflict.DNS_HOSTS='["node-a","node-b","node-c"]';
+  assert.equal((await upload(partialConflict,"node-a",one,snapshot("node-a",true))).status,204);
+  assert.equal((await upload(partialConflict,"node-b",two,snapshot("node-b",true))).status,204);
+  const thirdData={...snapshot("node-c",null),infrastructure:{dns_local:true,keepalived:true}};
+  assert.equal((await upload(partialConflict,"node-c",third,thirdData)).status,204);
+  const conflict=await(await status(partialConflict)).json();
+  assert.deepEqual(conflict.dns,{state:"degraded",owner:null,reason:"vip_conflict"});
+
   const env=environment();
   assert.equal((await upload(env,"node-a",one,snapshot("node-a",true))).status,204);
   assert.equal((await upload(env,"node-b",two,snapshot("node-b",true))).status,204);
