@@ -54,6 +54,26 @@ test("widget: preserves zero and unknown metrics, partial checks are not green",
   const t=texts(a.render(m,"large",p));
   assert.ok(t.includes("0%"));assert.ok(t.includes("—"));assert.ok(t.includes("PARTIAL")||t.includes("● PARTIAL"));
 });
+test("widget: absent optional recovery stays neutral; malformed present recovery stays partial",()=>{
+  const a=context();
+  for(const multi of [false,true]){
+    const m=a.demoModel(multi);
+    assert.ok(m.hosts.every(host=>host.data.recovery===null));
+    assert.ok(m.hosts.every(host=>a.health(host)==="fresh"),
+      "hosts without configured recovery retain baseline health");
+    const baseline=texts(a.render(m,"large",p));
+    assert.ok(baseline.includes("ONLINE"));
+    assert.ok(!baseline.includes("RECOVERY"));
+    for(const host of m.hosts)host.data.recovery={};
+    assert.ok(m.hosts.every(host=>a.health(host)==="partial"),
+      "present but incomplete recovery remains conservative");
+    assert.ok(texts(a.render(m,"large",p)).includes("PARTIAL"));
+    for(const host of m.hosts)host.data.recovery={monitor_status:"disabled"};
+    assert.ok(m.hosts.every(host=>a.health(host)==="partial"),
+      "disabled monitor does not hide missing required recovery fields");
+  }
+});
+
 test("widget: disabled is neutral only for optional recovery monitor",()=>{
   const a=context(),good={storage_status:"ok",backup_status:"ok",timer_status:"ok",
     monitor_status:"disabled",freshness_status:"ok",integrity_status:"ok"};
