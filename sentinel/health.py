@@ -208,7 +208,8 @@ def recovery_defaults(config, host):
         "last_success": None, "last_full_check": None, "last_maintenance_success": None,
         "repository_bytes": None, "budget_bytes": config.budget_bytes,
         "storage_status": "unknown", "backup_status": "unknown", "timer_status": "unknown",
-        "monitor_status": "unknown", "freshness_status": "unknown", "integrity_status": "unknown",
+        "monitor_status": "unknown" if config.monitor_service else "disabled",
+        "freshness_status": "unknown", "integrity_status": "unknown",
     }
 
 
@@ -295,8 +296,16 @@ def validate_observations(config, fields, targets, recovery, now):
     size = recovery["repository_bytes"]
     if size is not None and (type(size) is not int or not 0 <= size <= 2**53 - 1):
         return False
-    return all(isinstance(recovery[k], str) and recovery[k] in STATE_VALUES
-               for k in expected_recovery if k.endswith("_status"))
+    for key in (k for k in expected_recovery if k.endswith("_status")):
+        value = recovery[key]
+        if key == "monitor_status":
+            if not isinstance(value, str) or value not in STATE_VALUES | {"disabled"}:
+                return False
+            if value == "disabled" and config.recovery.monitor_service is not None:
+                return False
+        elif not isinstance(value, str) or value not in STATE_VALUES:
+            return False
+    return True
 
 
 def write_health_status(config, now=None):
