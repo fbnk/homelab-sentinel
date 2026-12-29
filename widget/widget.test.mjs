@@ -67,7 +67,8 @@ test("widget: absent optional recovery stays neutral; malformed present recovery
     for(const host of m.hosts)host.data.recovery={};
     assert.ok(m.hosts.every(host=>a.health(host)==="partial"),
       "present but incomplete recovery remains conservative");
-    assert.ok(texts(a.render(m,"large",p)).includes("PARTIAL"));
+    assert.ok(texts(a.render(m,"large",p)).includes("UNKNOWN"),
+      "malformed present recovery is shown as unknown, not healthy");
     for(const host of m.hosts)host.data.recovery={monitor_status:"disabled"};
     assert.ok(m.hosts.every(host=>a.health(host)==="partial"),
       "disabled monitor does not hide missing required recovery fields");
