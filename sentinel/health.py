@@ -299,7 +299,7 @@ def validate_observations(config, fields, targets, recovery, now):
     for key in (k for k in expected_recovery if k.endswith("_status")):
         value = recovery[key]
         if key == "monitor_status":
-            if not isinstance(value, str) or value not in STATE_VALUES | {"disabled"}:
+            if not isinstance(value, str) or value not in {"ok", "error", "unknown", "disabled"}:
                 return False
             if value == "disabled" and config.recovery.monitor_service is not None:
                 return False
