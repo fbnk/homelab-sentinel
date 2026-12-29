@@ -173,6 +173,22 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(health.read_health_status(self.cfg, NOW+121), health.defaults(self.cfg))
 
     @patch("sentinel.health.unit_status", return_value="ok")
+    def test_alpha2_unknown_is_not_normalized_until_helper_refresh(self, unit):
+        recovery = Recovery(enabled=True, source_host="peer", state_directory=str(self.path),
+                            backup_service="backup.service", backup_timer="backup.timer")
+        cfg = Config("test", helper_directory=str(self.path), helper_owner_uid=os.geteuid(),
+                     recovery=recovery)
+        health.write_health_status(cfg, NOW)
+        legacy = json.loads(self.file.read_text())
+        legacy["recovery"]["monitor_status"] = "unknown"
+        self.file.write_text(json.dumps(legacy))
+        _, _, observed = health.read_health_status(cfg, NOW)
+        self.assertEqual(observed["monitor_status"], "unknown")
+        health.write_health_status(cfg, NOW + 1)
+        _, _, refreshed = health.read_health_status(cfg, NOW + 1)
+        self.assertEqual(refreshed["monitor_status"], "disabled")
+
+    @patch("sentinel.health.unit_status", return_value="ok")
     def test_stale_helper_snapshot_keeps_required_recovery_unknown(self, unit):
         recovery = Recovery(enabled=True, source_host="peer", state_directory=str(self.path),
                             backup_service="backup.service", backup_timer="backup.timer")
