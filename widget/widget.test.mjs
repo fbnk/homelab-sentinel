@@ -64,9 +64,13 @@ test("widget: disabled is neutral only for optional recovery monitor",()=>{
     const changed=payload();changed.hosts.server.data.containers={web:true};changed.hosts.server.data.targets={http:true};
     changed.hosts.server.data.recovery={...good,[key]:"unknown"};
     assert.equal(a.health(a.model(changed,now).hosts[0]),"partial",key+" unknown");
+    const failedValue={
+      storage_status:"warning",backup_status:"error",timer_status:"error",
+      monitor_status:"error",freshness_status:"warning",integrity_status:"warning"
+    }[key];
     const failed=payload();failed.hosts.server.data.containers={web:true};failed.hosts.server.data.targets={http:true};
-    failed.hosts.server.data.recovery={...good,[key]:"error"};
-    assert.equal(a.health(a.model(failed,now).hosts[0]),"degraded",key+" error");
+    failed.hosts.server.data.recovery={...good,[key]:failedValue};
+    assert.equal(a.health(a.model(failed,now).hosts[0]),"degraded",key+" failure");
     if(key!=="monitor_status"){
       const disabled=payload();disabled.hosts.server.data.containers={web:true};disabled.hosts.server.data.targets={http:true};
       disabled.hosts.server.data.recovery={...good,[key]:"disabled"};
