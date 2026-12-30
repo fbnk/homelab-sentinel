@@ -219,12 +219,11 @@ def tcp_nonce_gate(listener, nonce, timeout=5):
     conn, _ = listener.accept()
     with conn:
         conn.settimeout(timeout)
-        stream = conn.makefile("rwb", buffering=0)
-        received = read_bounded_line(stream, 128)
-        if received != (nonce + "\n").encode("ascii"):
-            raise SafetyError("Upload TCP nonce did not match this invocation")
-        stream.write(("GO " + nonce + "\n").encode("ascii"))
-        stream.close()
+        with conn.makefile("rwb", buffering=0) as stream:
+            received = read_bounded_line(stream, 128)
+            if received != (nonce + "\n").encode("ascii"):
+                raise SafetyError("Upload TCP nonce did not match this invocation")
+            stream.write(("GO " + nonce + "\n").encode("ascii"))
     return True
 
 
