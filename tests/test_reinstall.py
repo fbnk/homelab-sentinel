@@ -34,7 +34,8 @@ class Fixture:
         self.vendor = root / "usr/lib/systemd/system"
         self.runtime = root / "run" / installer.NAME
         directories = (
-            self.app.parent, self.etc.parent, self.units, self.vendor,
+            self.app.parent, self.etc.parent, self.units.parent, self.units,
+            self.vendor.parent.parent, self.vendor.parent, self.vendor,
             self.runtime.parent, self.source, self.source / "sentinel",
             self.source / "deploy", self.source / "deploy/systemd",
         )

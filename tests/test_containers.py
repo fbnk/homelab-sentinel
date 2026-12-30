@@ -111,6 +111,7 @@ class HelperTests(unittest.TestCase):
         payload = {"schema_version": 1, "host": self.cfg.name, "generated_at": NOW,
                    "containers": self.states, "docker": True, "padding": ""}
         for size in (containers.MAX_BYTES, containers.MAX_BYTES + 1):
+            payload["padding"] = ""
             encoded = json.dumps(payload, separators=(",", ":")).encode()
             payload["padding"] = "x" * (size - len(encoded))
             data = json.dumps(payload, separators=(",", ":")).encode()
