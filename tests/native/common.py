@@ -201,6 +201,11 @@ def mountpoint_paths():
     return result
 
 
+def assert_not_mountpoint(path: Path):
+    if path in mountpoint_paths():
+        raise SafetyError("Unexpected mountpoint in generated test inventory")
+
+
 def _read_stage_manifest(root: Path, expected_commit: str | None, expected_tree: str | None):
     info = os.lstat(root)
     parent_info = os.lstat(root.parent)
@@ -238,6 +243,8 @@ def _read_stage_manifest(root: Path, expected_commit: str | None, expected_tree:
             actual_dirs.add(str(item.relative_to(root)))
         for name in files:
             item = base / name
+            if item in mounts:
+                raise SafetyError("Staged tree contains an unexpected file mountpoint")
             fi = os.lstat(item)
             if not stat.S_ISREG(fi.st_mode) or fi.st_uid != 0 or fi.st_gid != 0 or fi.st_nlink != 1 or fi.st_dev != info.st_dev:
                 raise SafetyError("Unsafe file in staged tree")
@@ -387,13 +394,14 @@ def uninstall_managed(installer):
 def retained_snapshot():
     result = {}
     root_info = os.lstat(ETC)
-    if ETC in mountpoint_paths():
+    mounts = mountpoint_paths()
+    if ETC in mounts:
         raise SafetyError("Retained configuration root is a mountpoint")
     if not stat.S_ISDIR(root_info.st_mode):
         raise SafetyError("Retained configuration root is not a directory")
     for path in (ETC, *sorted(ETC.rglob("*"))):
         info = os.lstat(path)
-        if path != ETC and stat.S_ISDIR(info.st_mode) and path in mountpoint_paths():
+        if path != ETC and path in mounts:
             raise SafetyError("Retained configuration contains a mountpoint")
         if info.st_dev != root_info.st_dev:
             raise SafetyError("Retained configuration contains a mount boundary")

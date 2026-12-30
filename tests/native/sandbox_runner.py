@@ -21,7 +21,7 @@ if Path(__file__).resolve().parent != RUNNER_STAGE or os.geteuid() != 0:
 sys.path.insert(0, str(RUNNER_STAGE))
 
 from common import (
-    APP, ETC, STAGE, SafetyError, assert_initially_clean, assert_file,
+    APP, ETC, STAGE, SafetyError, assert_initially_clean, assert_file, assert_not_mountpoint,
     configure_synthetic_upload, host_guard, load_installer, remove_generated_tree,
     remove_retained_config, retained_snapshot, systemctl, show, uninstall_managed,
     validate_peer_payload, verify_staged_sources, write_safe_diagnostic,
@@ -379,6 +379,7 @@ def result_listener():
 
 def remove_result_socket(server, path, snapshot):
     server.close()
+    assert_not_mountpoint(path)
     info = os.lstat(path)
     current = (info.st_dev, info.st_ino, info.st_uid, info.st_gid,
                stat.S_IMODE(info.st_mode), info.st_nlink)
@@ -553,12 +554,14 @@ def run_oneshot(unit, role, canary, host_tmp_record, host_inode, baseline):
 
 def assert_credential_host_control(token):
     source = ETC / "write-token"
+    assert_not_mountpoint(source)
     si = os.lstat(source)
     if (not stat.S_ISREG(si.st_mode) or si.st_uid != 0 or si.st_gid != 0
             or si.st_nlink != 1 or stat.S_IMODE(si.st_mode) != 0o600
             or source.read_bytes() != token):
         raise SafetyError("Upload source credential host control failed")
     loaded = Path("/run/credentials/homelab-sentinel-oss.service/write_token")
+    assert_not_mountpoint(loaded)
     li = os.lstat(loaded)
     if (not stat.S_ISREG(li.st_mode) or li.st_uid != 0 or li.st_gid != 0
             or li.st_nlink != 1 or loaded.read_bytes() != token):
@@ -677,6 +680,8 @@ def remove_overrides(records, baselines):
     # Verify every exact file and parent directory before the first unlink.
     for path, snapshot in records:
         directory = path.parent
+        assert_not_mountpoint(directory)
+        assert_not_mountpoint(path)
         di = os.lstat(directory)
         fi = os.lstat(path)
         current = (di.st_dev, di.st_ino, fi.st_dev, fi.st_ino, path.read_bytes())
@@ -695,6 +700,8 @@ def remove_overrides(records, baselines):
 
 def cleanup_probe(canary_record, host_tmp_record, probe_snapshot, recovery_snapshot):
     canary_dir, canary, (file_snapshot, dir_snapshot) = canary_record
+    assert_not_mountpoint(canary_dir)
+    assert_not_mountpoint(canary)
     info = os.lstat(canary)
     current = (info.st_dev, info.st_ino, info.st_uid, info.st_gid,
                stat.S_IMODE(info.st_mode), info.st_nlink, canary.read_bytes())
@@ -704,11 +711,14 @@ def cleanup_probe(canary_record, host_tmp_record, probe_snapshot, recovery_snaps
     if current != file_snapshot or current_dir != dir_snapshot or set(canary_dir.iterdir()) != {canary}:
         raise SafetyError("Protected canary changed; preserving evidence")
     tmp_path, tmp_snapshot = host_tmp_record
+    assert_not_mountpoint(tmp_path)
     ti = os.lstat(tmp_path)
     current_tmp = (ti.st_dev, ti.st_ino, ti.st_uid, ti.st_gid,
                    stat.S_IMODE(ti.st_mode), ti.st_nlink, tmp_path.read_bytes())
     if current_tmp != tmp_snapshot:
         raise SafetyError("Host PrivateTmp canary changed; preserving evidence")
+    for path in (PROBE, PROBE_DIR, RECOVERY_DIR):
+        assert_not_mountpoint(path)
     pi = os.lstat(PROBE)
     di = os.lstat(PROBE_DIR)
     current_probe = (pi.st_dev, pi.st_ino, pi.st_uid, pi.st_gid,

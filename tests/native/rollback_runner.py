@@ -17,13 +17,14 @@ from common import (
     APP, ETC, STAGE, UNITS, InjectedFailure, SafetyError,
     assert_absent, assert_file, assert_initially_clean, assert_uninstalled,
     configure_synthetic_upload, host_guard, load_installer, remove_generated_tree,
-    compare_retained_snapshot, remove_retained_config, retained_snapshot, verify_staged_sources, write_safe_diagnostic,
+    assert_not_mountpoint, compare_retained_snapshot, remove_retained_config, retained_snapshot, verify_staged_sources, write_safe_diagnostic,
 )
 
 
 def managed_snapshot(files):
     expected_paths = set(files)
     for path, expected in files.items():
+        assert_not_mountpoint(path)
         info = os.lstat(path)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or info.st_nlink != 1:
             raise SafetyError("Managed file identity mismatch")
@@ -31,6 +32,7 @@ def managed_snapshot(files):
             raise SafetyError("Managed file content or mode mismatch")
     package = APP / "sentinel"
     for directory in (APP, package):
+        assert_not_mountpoint(directory)
         di = os.lstat(directory)
         if not stat.S_ISDIR(di.st_mode) or di.st_uid != 0 or di.st_gid != 0 or stat.S_IMODE(di.st_mode) != 0o755:
             raise SafetyError("Managed directory identity or mode mismatch")
@@ -39,6 +41,7 @@ def managed_snapshot(files):
     if set(APP.iterdir()) != {package, APP / "install-manifest.json"}:
         raise SafetyError("Unexpected application directory entries")
     if os.path.lexists(ETC):
+        assert_not_mountpoint(ETC)
         di = os.lstat(ETC)
         if not stat.S_ISDIR(di.st_mode) or di.st_uid != 0 or di.st_gid != 0 or stat.S_IMODE(di.st_mode) != 0o755:
             raise SafetyError("Configuration directory identity mismatch")
@@ -47,16 +50,20 @@ def managed_snapshot(files):
             expected_etc.add(ETC / "write-token")
         if set(ETC.iterdir()) != expected_etc:
             raise SafetyError("Configuration directory inventory mismatch")
+        assert_not_mountpoint(ETC / "agent.toml")
         config_info = os.lstat(ETC / "agent.toml")
         if not stat.S_ISREG(config_info.st_mode) or config_info.st_uid != 0 or config_info.st_gid != 0 or config_info.st_nlink != 1 or stat.S_IMODE(config_info.st_mode) != 0o644:
             raise SafetyError("Configuration file identity mismatch")
         if ETC / "write-token" in expected_etc:
+            assert_not_mountpoint(ETC / "write-token")
             token_info = os.lstat(ETC / "write-token")
             if not stat.S_ISREG(token_info.st_mode) or token_info.st_uid != 0 or token_info.st_gid != 0 or token_info.st_nlink != 1 or stat.S_IMODE(token_info.st_mode) != 0o600:
                 raise SafetyError("Upload source credential identity mismatch")
     dropin_dir = UNITS / "homelab-sentinel-oss.service.d"
     dropin = dropin_dir / "10-upload.conf"
     if dropin in expected_paths:
+        assert_not_mountpoint(dropin_dir)
+        assert_not_mountpoint(dropin)
         di = os.lstat(dropin_dir)
         if not stat.S_ISDIR(di.st_mode) or di.st_uid != 0 or di.st_gid != 0 or stat.S_IMODE(di.st_mode) != 0o755 or set(dropin_dir.iterdir()) != {dropin}:
             raise SafetyError("Upload drop-in directory inventory mismatch")
