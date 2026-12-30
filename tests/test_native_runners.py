@@ -105,11 +105,11 @@ class NativeRunnerSourceTests(unittest.TestCase):
         source, _ = self.extract_root_stager()
         namespace = {"__name__": "native_manifest_offline_test"}
         exec(compile(source, "embedded-root-stager.py", "exec"), namespace)
-        runner_rows = "\\n".join(
-            f"FILE\\t{path}\\t{blob}\\t{size}"
+        runner_rows = "\n".join(
+            f"FILE\t{path}\t{blob}\t{size}"
             for path, blob, size in namespace["RUNNER"])
-        runtime_rows = "\\n".join(
-            f"FILE\\t{path}\\t{blob}\\t{size}"
+        runtime_rows = "\n".join(
+            f"FILE\t{path}\t{blob}\t{size}"
             for path, blob, size in namespace["RUNTIME"])
         env = {
             "SENTINEL_NATIVE_RUNNER_COMMIT": namespace["RUNNER_COMMIT"],
@@ -127,6 +127,14 @@ class NativeRunnerSourceTests(unittest.TestCase):
             mutated["common.py"] = ("0" * 40, mutated["common.py"][1])
             with self.assertRaises(SafetyError):
                 validate_manifest_entries(mutated, expected_runner)
+
+    def test_root_stager_exit_code_propagates_outside_hold_handler(self):
+        source, _ = self.extract_root_stager()
+        tail = source[source.index('if __name__ == "__main__":'):]
+        for expected in (0, 7):
+            program = "import sys\nmain = lambda: " + str(expected) + "\n" + tail
+            result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True)
+            self.assertEqual(result.returncode, expected, result.stderr)
 
     def test_actual_root_stager_lock_is_exclusive_and_no_follow(self):
         source, _ = self.extract_root_stager()
@@ -157,7 +165,7 @@ class NativeRunnerSourceTests(unittest.TestCase):
             root = Path(temp) / "etc"
             root.mkdir(mode=0o755)
             os.chmod(root, 0o755)
-            (root / "agent.toml").write_bytes(b"name = \"acceptance-01\"\\n")
+            (root / "agent.toml").write_bytes(b"name = \"acceptance-01\"\n")
             os.chmod(root / "agent.toml", 0o644)
             (root / "write-token").write_bytes(b"t" * 64)
             os.chmod(root / "write-token", 0o600)
@@ -165,7 +173,7 @@ class NativeRunnerSourceTests(unittest.TestCase):
             fixture.mkdir(mode=0o700)
             os.chmod(fixture, 0o700)
             note = fixture / "note"
-            note.write_bytes(b"synthetic retained operator data\\n")
+            note.write_bytes(b"synthetic retained operator data\n")
             os.chmod(note, 0o600)
 
             before = retained_snapshot(root)
@@ -177,10 +185,10 @@ class NativeRunnerSourceTests(unittest.TestCase):
             with self.assertRaises(SafetyError):
                 compare_retained_snapshot(before, retained_snapshot(root))
             rogue.unlink()
-            note.write_bytes(b"mutated fixture\\n")
+            note.write_bytes(b"mutated fixture\n")
             with self.assertRaises(SafetyError):
                 compare_retained_snapshot(before, retained_snapshot(root))
-            note.write_bytes(b"synthetic retained operator data\\n")
+            note.write_bytes(b"synthetic retained operator data\n")
             compare_retained_snapshot(before, retained_snapshot(root))
 
             remove_retained_config(before, root=root)
@@ -205,8 +213,8 @@ class NativeRunnerSourceTests(unittest.TestCase):
         worker.start()
         with socket.create_connection(listener.getsockname(), timeout=3) as client:
             stream = client.makefile("rwb", buffering=0)
-            stream.write((nonce + "\\n").encode("ascii"))
-            self.assertEqual(stream.readline(128), ("GO " + nonce + "\\n").encode("ascii"))
+            stream.write((nonce + "\n").encode("ascii"))
+            self.assertEqual(stream.readline(128), ("GO " + nonce + "\n").encode("ascii"))
             stream.close()
         worker.join(timeout=3)
         listener.close()
@@ -238,7 +246,7 @@ class NativeRunnerSourceTests(unittest.TestCase):
         bad_worker = threading.Thread(target=bad_gate)
         bad_worker.start()
         with socket.create_connection(bad_listener.getsockname(), timeout=3) as client:
-            client.sendall(b"wrong-nonce\\n")
+            client.sendall(b"wrong-nonce\n")
             client.settimeout(1)
             self.assertEqual(client.recv(1), b"")
         bad_worker.join(timeout=3)
@@ -247,28 +255,6 @@ class NativeRunnerSourceTests(unittest.TestCase):
         self.assertEqual(len(bad_errors), 1)
         self.assertIsInstance(bad_errors[0], SafetyError)
 
-        bad_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        bad_listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-        bad_listener.bind(("127.0.0.1", 0))
-        bad_listener.listen(1)
-        bad_errors = []
-        def bad_gate():
-            try:
-                tcp_nonce_gate(bad_listener, nonce, timeout=3)
-            except BaseException as exc:
-                bad_errors.append(exc)
-        bad_worker = threading.Thread(target=bad_gate)
-        bad_worker.start()
-        with socket.create_connection(bad_listener.getsockname(), timeout=3) as client:
-            client.sendall(b"wrong-nonce\\n")
-            client.settimeout(1)
-            with self.assertRaises(TimeoutError):
-                client.recv(1)
-        bad_worker.join(timeout=3)
-        bad_listener.close()
-        self.assertFalse(bad_worker.is_alive())
-        self.assertEqual(len(bad_errors), 1)
-        self.assertIsInstance(bad_errors[0], SafetyError)
 
     def test_runner_sources_and_embedded_probe_compile(self):
         for name in ("common.py", "rollback_runner.py", "sandbox_runner.py"):
@@ -289,10 +275,10 @@ class NativeRunnerSourceTests(unittest.TestCase):
         source = (NATIVE / "bootstrap.sh").read_text()
         stager, _ = self.extract_root_stager()
         self.assertIn("TEST01-NATIVE-ACCEPTANCE", source)
-        self.assertIn('RUNNER_COMMIT = "a45bb6ebce7b893e50a25a5a7e531475358036c9"', stager)
-        self.assertIn('RUNNER_TREE = "b88bfc3555d44664ce340e26b266f569bdbdb098"', stager)
-        self.assertIn('("common.py", "9a3efcb74d9705f4fa9a1bf8bb74fa8f68f0339c", 29046)', stager)
-        self.assertIn('("rollback_runner.py", "7878e915870fc7cb463ad2f329383ac482ad9ca1", 12750)', stager)
+        self.assertIn('RUNNER_COMMIT = "84f349ab2e49121e1e53b464b10fd8f0f5adf7aa"', stager)
+        self.assertIn('RUNNER_TREE = "90614ea25254318da7c688bcf9a789a111bb4a42"', stager)
+        self.assertIn('("common.py", "2f0d59f7bef234d5d81cb02c190d75ff16c17f8f", 29037)', stager)
+        self.assertIn('("rollback_runner.py", "836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749)', stager)
         self.assertIn('("sandbox_runner.py", "b2c6dcc03acaab3bf26aa798b76764c771afbb49", 45954)', stager)
         self.assertIn("RUNTIME_COMMIT =", stager)
         self.assertIn("RUNTIME_TREE =", stager)
@@ -407,7 +393,11 @@ class NativeRunnerSourceTests(unittest.TestCase):
         self.assertIn("system.posix_acl_access", source)
         self.assertIn("upload_source_credential_denied", source)
         self.assertIn("DynamicUser", source)
-        self.assertIn("Upload TCP nonce did not match", source)
+        common = (NATIVE / "common.py").read_text()
+        self.assertIn("def read_bounded_line", common)
+        self.assertIn("def tcp_nonce_gate", common)
+        self.assertIn('received != (nonce + "\\n").encode("ascii")', common)
+        self.assertIn('stream.write(("GO " + nonce + "\\n").encode("ascii"))', common)
         self.assertNotIn("--token-sha", source)
         self.assertIn("result_listener_pair()", source)
         self.assertIn("sequence.complete()", source)

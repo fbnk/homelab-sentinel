@@ -14,16 +14,16 @@ ROOT_STAGER="$(cat <<'PY'
 import fcntl, hashlib, os, platform, socket, stat, subprocess, sys
 from pathlib import Path
 
-RUNNER_COMMIT = "a45bb6ebce7b893e50a25a5a7e531475358036c9"
-RUNNER_TREE = "b88bfc3555d44664ce340e26b266f569bdbdb098"
+RUNNER_COMMIT = "84f349ab2e49121e1e53b464b10fd8f0f5adf7aa"
+RUNNER_TREE = "90614ea25254318da7c688bcf9a789a111bb4a42"
 RUNTIME_COMMIT = "6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9"
 RUNTIME_TREE = "f1cdceea1822f53f9a009a726e7b3a1b20b74101"
 RUNNER_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-runner")
 RUNTIME_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-source")
 LOCK = Path("/run/homelab-sentinel-native-acceptance.lock")
 RUNNER = (
-    ("common.py", "9a3efcb74d9705f4fa9a1bf8bb74fa8f68f0339c", 29046),
-    ("rollback_runner.py", "7878e915870fc7cb463ad2f329383ac482ad9ca1", 12750),
+    ("common.py", "2f0d59f7bef234d5d81cb02c190d75ff16c17f8f", 29037),
+    ("rollback_runner.py", "836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749),
     ("sandbox_runner.py", "b2c6dcc03acaab3bf26aa798b76764c771afbb49", 45954),
 )
 RUNTIME = (
@@ -248,10 +248,10 @@ def main():
         env["SENTINEL_NATIVE_STAGE_VERIFIED"] = "1"
         env["SENTINEL_NATIVE_RUNNER_COMMIT"] = RUNNER_COMMIT
         env["SENTINEL_NATIVE_RUNNER_TREE"] = RUNNER_TREE
-        env["SENTINEL_NATIVE_RUNNER_MANIFEST"] = "\\n".join(
-            f"FILE\\t{path}\\t{blob}\\t{size}" for path, blob, size in RUNNER)
-        env["SENTINEL_NATIVE_RUNTIME_MANIFEST"] = "\\n".join(
-            f"FILE\\t{path}\\t{blob}\\t{size}" for path, blob, size in RUNTIME)
+        env["SENTINEL_NATIVE_RUNNER_MANIFEST"] = "\n".join(
+            f"FILE\t{path}\t{blob}\t{size}" for path, blob, size in RUNNER)
+        env["SENTINEL_NATIVE_RUNTIME_MANIFEST"] = "\n".join(
+            f"FILE\t{path}\t{blob}\t{size}" for path, blob, size in RUNTIME)
         result = subprocess.run(
             ["/usr/bin/python3", "-I", "-B", str(entry), "--confirm-disposable-test01"],
             cwd="/", env=env, pass_fds=(lock_fd,), timeout=360, check=False)
@@ -263,18 +263,19 @@ def main():
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        rc = main()
     except BaseException as exc:
         print("HOLD: root stager rejected the run (" + type(exc).__name__ + ")", file=sys.stderr)
-        raise SystemExit(1)
+        rc = 1
+    raise SystemExit(rc)
 PY
 )"
 python3 - "$ROOT" <<'PY' | sudo /usr/bin/python3 -I -c "$ROOT_STAGER" "$MODE" "$CONSENT"
 import hashlib, subprocess, sys
 root = sys.argv[1]
 manifest = (
-    ("9a3efcb74d9705f4fa9a1bf8bb74fa8f68f0339c", 29046),
-    ("7878e915870fc7cb463ad2f329383ac482ad9ca1", 12750),
+    ("2f0d59f7bef234d5d81cb02c190d75ff16c17f8f", 29037),
+    ("836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749),
     ("b2c6dcc03acaab3bf26aa798b76764c771afbb49", 45954),
     ("e2b4f4e943c3f9af1ab3f9507154e4765c3bb730", 43057),
     ("39a7de384c774fbd447e99e395bace10566ad9a7", 994),
