@@ -3,20 +3,19 @@ from __future__ import annotations
 
 import fcntl
 import importlib.util
-import io
 import os
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 import platform
 import socket
 import stat
 import subprocess
-import tarfile
 
 RUNTIME_COMMIT = "6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9"
 RUNTIME_TREE = "f1cdceea1822f53f9a009a726e7b3a1b20b74101"
 HOST = "test01"
 TEST_HOST = "acceptance-01"
 STAGE = Path("/opt/sentinel-alpha3-native-acceptance-source")
+RUNNER_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-runner")
 LOCK = Path("/run/lock/homelab-sentinel-native-acceptance.lock")
 APP = Path("/opt/homelab-sentinel-oss")
 ETC = Path("/etc/homelab-sentinel-oss")
@@ -102,67 +101,44 @@ class ExclusiveLock:
             os.close(self.fd)
 
 
-def repository_root(script: Path) -> Path:
-    root = script.resolve().parents[2]
-    result = command(["/usr/bin/git", "-c", f"safe.directory={root}", "-C", str(root),
-                      "rev-parse", "--show-toplevel"])
-    if Path(result.stdout.strip()).resolve() != root:
-        raise SafetyError("Runner is not inside the expected Git worktree")
-    command(["/usr/bin/git", "-c", f"safe.directory={root}", "-C", str(root),
-             "cat-file", "-e", f"{RUNTIME_COMMIT}^{{commit}}"])
-    tree = command(["/usr/bin/git", "-c", f"safe.directory={root}", "-C", str(root),
-                    "rev-parse", f"{RUNTIME_COMMIT}^{{tree}}"]).stdout.strip()
-    if tree != RUNTIME_TREE:
-        raise SafetyError("Pinned runtime tree does not match the reviewed tree")
-    return root
+def _verify_root_tree(root: Path, *, allow_marker=False):
+    info = os.lstat(root)
+    if not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o755:
+        raise SafetyError("Pinned staging directory is not root-controlled")
+    for current, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        base = Path(current)
+        for name in dirs:
+            item = base / name
+            entry = os.lstat(item)
+            if not stat.S_ISDIR(entry.st_mode) or entry.st_uid != 0 or stat.S_IMODE(entry.st_mode) != 0o755:
+                raise SafetyError("Unsafe directory in pinned staging tree")
+        for name in files:
+            item = base / name
+            entry = os.lstat(item)
+            if not stat.S_ISREG(entry.st_mode) or entry.st_uid != 0 or entry.st_mode & 0o022:
+                raise SafetyError("Unsafe file in pinned staging tree")
+            allowed_modes = (0o600, 0o644) if allow_marker else (0o644,)
+            if stat.S_IMODE(entry.st_mode) not in allowed_modes:
+                raise SafetyError("Unexpected file mode in pinned staging tree")
 
 
-def _safe_extract_archive(data: bytes, destination: Path):
-    destination.mkdir(mode=0o755)
-    os.chmod(destination, 0o755)
-    with tarfile.open(fileobj=io.BytesIO(data), mode="r:") as archive:
-        for member in archive.getmembers():
-            rel = PurePosixPath(member.name)
-            if rel.is_absolute() or not rel.parts or any(p in ("", ".", "..") for p in rel.parts):
-                raise SafetyError("Pinned source archive contains an unsafe path")
-            target = destination.joinpath(*rel.parts)
-            if member.isdir():
-                target.mkdir(parents=True, exist_ok=True, mode=0o755)
-                os.chmod(target, 0o755)
-            elif member.isfile():
-                target.parent.mkdir(parents=True, exist_ok=True, mode=0o755)
-                os.chmod(target.parent, 0o755)
-                source = archive.extractfile(member)
-                if source is None:
-                    raise SafetyError("Pinned source archive has an unreadable file")
-                fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL |
-                             getattr(os, "O_NOFOLLOW", 0), 0o644)
-                with os.fdopen(fd, "wb") as out:
-                    while True:
-                        chunk = source.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        out.write(chunk)
-                    out.flush()
-                    os.fsync(out.fileno())
-                os.chmod(target, 0o644)
-            else:
-                raise SafetyError("Pinned source archive contains a non-regular entry")
+def verify_staged_sources(script: Path):
+    if script.resolve().parent != RUNNER_STAGE:
+        raise SafetyError("Refusing to execute a runner outside root-controlled staging")
+    _verify_root_tree(RUNNER_STAGE, allow_marker=True)
+    _verify_root_tree(STAGE, allow_marker=True)
+    runner_marker = RUNNER_STAGE / ".native-runner-pin"
+    runtime_marker = STAGE / ".native-runtime-pin"
+    for marker in (runner_marker, runtime_marker):
+        info = os.lstat(marker)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or stat.S_IMODE(info.st_mode) != 0o600:
+            raise SafetyError("Pinned staging marker is not root-controlled")
+    runner_lines = runner_marker.read_text().splitlines()
+    if len(runner_lines) != 2 or any(len(line) != 40 for line in runner_lines):
+        raise SafetyError("Invalid runner pin marker")
+    if runtime_marker.read_text() != RUNTIME_COMMIT + "\n" + RUNTIME_TREE + "\n":
+        raise SafetyError("Pinned runtime marker mismatch")
 
-
-def stage_runtime(root: Path) -> Path:
-    if os.path.lexists(STAGE):
-        raise SafetyError("Pinned runtime staging path already exists")
-    result = subprocess.run(
-        ["/usr/bin/git", "-c", f"safe.directory={root}", "-C", str(root),
-         "archive", RUNTIME_COMMIT],
-        capture_output=True, check=True, timeout=45, cwd="/", env=ENV,
-    )
-    _safe_extract_archive(result.stdout, STAGE)
-    installer_path = STAGE / "deploy" / "install.py"
-    if not installer_path.is_file() or installer_path.is_symlink():
-        raise SafetyError("Pinned installer is missing from staged source")
-    return STAGE
 
 
 def load_installer(stage: Path):

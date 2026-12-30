@@ -1,9 +1,12 @@
 # Native acceptance runners
 
 These runners are destructive by design and are restricted to the disposable host
-named `test01`. They require root, a running systemd system manager, and an
-explicit confirmation flag. They acquire one exclusive lock and refuse any
-pre-existing managed Sentinel paths or units.
+named `test01`. Run the bootstrap as the ordinary checkout owner, not with sudo.
+It verifies pinned Git commit/tree/blob IDs, stages the runner and runtime archives
+into root-owned directories, then executes only the root-owned staged runner with
+Python isolated mode. The runner requires a running systemd manager and explicit
+confirmation. Both acquire one exclusive lock and refuse pre-existing managed
+Sentinel paths or units. Direct execution of checkout copies is refused.
 
 Both runners stage the immutable runtime commit
 `6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9` from the local Git object database
@@ -15,7 +18,7 @@ installer input. A staged-source or preflight mismatch is a HOLD.
 From the repository root:
 
 ```bash
-sudo /usr/bin/python3 -I -B tests/native/rollback_runner.py --confirm-disposable-test01
+bash tests/native/bootstrap.sh rollback
 ```
 
 It exercises three ordinary-exception rollback paths using real managed files,
@@ -41,7 +44,7 @@ systemd command failure.
 From the repository root:
 
 ```bash
-sudo /usr/bin/python3 -I -B tests/native/sandbox_runner.py --confirm-disposable-test01
+bash tests/native/bootstrap.sh sandbox
 ```
 
 It creates synthetic recovery configuration and a synthetic upload credential,

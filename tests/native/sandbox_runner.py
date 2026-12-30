@@ -13,11 +13,16 @@ import stat
 import sys
 import time
 
+RUNNER_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-runner")
+if Path(__file__).resolve().parent != RUNNER_STAGE or os.geteuid() != 0:
+    raise SystemExit("Use the unprivileged tests/native/bootstrap.sh launcher; refusing direct execution")
+sys.path.insert(0, str(RUNNER_STAGE))
+
 from common import (
     APP, ETC, STAGE, ExclusiveLock, SafetyError, assert_initially_clean,
     configure_synthetic_upload, host_guard, load_installer, remove_generated_tree,
-    remove_retained_config, repository_root, stage_runtime, systemctl, show,
-    uninstall_managed,
+    remove_retained_config, systemctl, show, uninstall_managed,
+    verify_staged_sources,
 )
 
 PROBE_DIR = Path("/opt/sentinel-alpha3-native-probe")
@@ -401,8 +406,7 @@ def main():
     args = parser.parse_args()
     host_guard(args.confirm_disposable_test01)
     with ExclusiveLock():
-        root = repository_root(Path(__file__))
-        stage_runtime(root)
+        verify_staged_sources(Path(__file__))
         installer = load_installer(STAGE)
         overrides = []
         baselines = {}
@@ -459,6 +463,7 @@ def main():
             cleanup_probe(canary_dir)
             canary_dir = None
             remove_generated_tree(STAGE)
+            remove_generated_tree(RUNNER_STAGE)
             print("UPLOAD COLLECTOR + LIVE-CREDENTIAL HELPER ISOLATION: PASS")
             print("CLEANUP: PASS")
             print("RESULT: PASS (active native probes of installed-unit policy)")

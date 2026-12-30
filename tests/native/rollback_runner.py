@@ -8,11 +8,16 @@ from pathlib import Path
 import stat
 import sys
 
+RUNNER_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-runner")
+if Path(__file__).resolve().parent != RUNNER_STAGE or os.geteuid() != 0:
+    raise SystemExit("Use the unprivileged tests/native/bootstrap.sh launcher; refusing direct execution")
+sys.path.insert(0, str(RUNNER_STAGE))
+
 from common import (
     APP, ETC, STAGE, UNITS, ExclusiveLock, InjectedFailure, SafetyError,
     assert_absent, assert_file, assert_initially_clean, assert_uninstalled,
     configure_synthetic_upload, host_guard, load_installer, remove_generated_tree,
-    remove_retained_config, repository_root, retained_snapshot, stage_runtime,
+    remove_retained_config, retained_snapshot, verify_staged_sources,
 )
 
 
@@ -171,8 +176,7 @@ def main():
     args = parser.parse_args()
     host_guard(args.confirm_disposable_test01)
     with ExclusiveLock():
-        root = repository_root(Path(__file__))
-        stage_runtime(root)
+        verify_staged_sources(Path(__file__))
         installer = load_installer(STAGE)
         try:
             assert_initially_clean(installer)
@@ -186,6 +190,7 @@ def main():
             print("ROLLBACK REINSTALL: PASS")
             assert_uninstalled(installer)
             remove_generated_tree(STAGE)
+            remove_generated_tree(RUNNER_STAGE)
             print("CLEANUP: PASS")
             print("RESULT: PASS (native managed-path rollback; normal exception only)")
         except BaseException as exc:
