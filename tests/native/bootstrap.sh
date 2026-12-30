@@ -14,15 +14,15 @@ ROOT_STAGER="$(cat <<'PY'
 import fcntl, hashlib, os, platform, socket, stat, subprocess, sys
 from pathlib import Path
 
-RUNNER_COMMIT = "56728051d5e79599d80d2d886169c4dfed76d866"
-RUNNER_TREE = "67ea236b8455f59e1af9739d8eda7c76fc8914a6"
+RUNNER_COMMIT = "a45bb6ebce7b893e50a25a5a7e531475358036c9"
+RUNNER_TREE = "b88bfc3555d44664ce340e26b266f569bdbdb098"
 RUNTIME_COMMIT = "6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9"
 RUNTIME_TREE = "f1cdceea1822f53f9a009a726e7b3a1b20b74101"
 RUNNER_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-runner")
 RUNTIME_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-source")
 LOCK = Path("/run/homelab-sentinel-native-acceptance.lock")
 RUNNER = (
-    ("common.py", "fdf575897784b4c0fd523c0fec0e9c3729292863", 28904),
+    ("common.py", "9a3efcb74d9705f4fa9a1bf8bb74fa8f68f0339c", 29046),
     ("rollback_runner.py", "7878e915870fc7cb463ad2f329383ac482ad9ca1", 12750),
     ("sandbox_runner.py", "b2c6dcc03acaab3bf26aa798b76764c771afbb49", 45954),
 )
@@ -83,7 +83,7 @@ def host_parent_guard():
             fail("required parent is writable by group or others")
 
 def acquire_lock(lock_path=LOCK):
-    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0), 0o600)
     info = os.fstat(fd)
     if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_gid != os.getegid()
             or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
@@ -273,7 +273,7 @@ python3 - "$ROOT" <<'PY' | sudo /usr/bin/python3 -I -c "$ROOT_STAGER" "$MODE" "$
 import hashlib, subprocess, sys
 root = sys.argv[1]
 manifest = (
-    ("fdf575897784b4c0fd523c0fec0e9c3729292863", 28904),
+    ("9a3efcb74d9705f4fa9a1bf8bb74fa8f68f0339c", 29046),
     ("7878e915870fc7cb463ad2f329383ac482ad9ca1", 12750),
     ("b2c6dcc03acaab3bf26aa798b76764c771afbb49", 45954),
     ("e2b4f4e943c3f9af1ab3f9507154e4765c3bb730", 43057),

@@ -146,6 +146,10 @@ class NativeRunnerSourceTests(unittest.TestCase):
             link.symlink_to(target)
             with self.assertRaises(OSError):
                 namespace["acquire_lock"](link)
+            fifo = Path(temp) / "fifo"
+            os.mkfifo(fifo)
+            with self.assertRaises(RuntimeError):
+                namespace["acquire_lock"](fifo)
             self.assertEqual(target.read_text(), "untouched")
 
     def test_reinstall_retained_fixture_happy_path_and_snapshot_cleanup(self):
@@ -285,9 +289,9 @@ class NativeRunnerSourceTests(unittest.TestCase):
         source = (NATIVE / "bootstrap.sh").read_text()
         stager, _ = self.extract_root_stager()
         self.assertIn("TEST01-NATIVE-ACCEPTANCE", source)
-        self.assertIn('RUNNER_COMMIT = "56728051d5e79599d80d2d886169c4dfed76d866"', stager)
-        self.assertIn('RUNNER_TREE = "67ea236b8455f59e1af9739d8eda7c76fc8914a6"', stager)
-        self.assertIn('("common.py", "fdf575897784b4c0fd523c0fec0e9c3729292863", 28904)', stager)
+        self.assertIn('RUNNER_COMMIT = "a45bb6ebce7b893e50a25a5a7e531475358036c9"', stager)
+        self.assertIn('RUNNER_TREE = "b88bfc3555d44664ce340e26b266f569bdbdb098"', stager)
+        self.assertIn('("common.py", "9a3efcb74d9705f4fa9a1bf8bb74fa8f68f0339c", 29046)', stager)
         self.assertIn('("rollback_runner.py", "7878e915870fc7cb463ad2f329383ac482ad9ca1", 12750)', stager)
         self.assertIn('("sandbox_runner.py", "b2c6dcc03acaab3bf26aa798b76764c771afbb49", 45954)', stager)
         self.assertIn("RUNTIME_COMMIT =", stager)
@@ -297,6 +301,7 @@ class NativeRunnerSourceTests(unittest.TestCase):
         self.assertIn("read_and_verify_payload", stager)
         self.assertIn("git_blob_id(data)", stager)
         self.assertIn("O_NOFOLLOW", stager)
+        self.assertIn("O_NONBLOCK", stager)
         self.assertIn("O_EXCL", stager)
         self.assertIn("pass_fds=(lock_fd,)", stager)
         self.assertIn("SENTINEL_NATIVE_LOCK_FD", stager)
