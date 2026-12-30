@@ -68,6 +68,11 @@ def host_guard(confirmed: bool):
         raise SafetyError("Run the acceptance runner with effective UID and GID 0")
     if Path("/proc/1/comm").read_text().strip() != "systemd":
         raise SafetyError("A running systemd system manager is required")
+    mounts = mountpoint_paths()
+    for critical in (Path("/etc/systemd"), Path("/etc/systemd/system"),
+                     Path("/run/systemd"), Path("/run/systemd/system")):
+        if critical in mounts:
+            raise SafetyError("A critical systemd parent is an unexpected mountpoint")
     for directory in (Path("/opt"), Path("/etc"), Path("/etc/systemd"),
                       Path("/etc/systemd/system"), Path("/run"), Path("/run/systemd"),
                       Path("/run/systemd/system"), Path("/run/lock"), Path("/tmp")):
@@ -183,6 +188,19 @@ def parse_stage_manifest(raw: str, expected_commit=None, expected_tree=None):
     return entries
 
 
+def mountpoint_paths():
+    result = set()
+    for line in Path("/proc/self/mountinfo").read_text().splitlines():
+        fields = line.split()
+        if len(fields) < 6:
+            raise SafetyError("Malformed mount table")
+        value = fields[4]
+        for encoded, decoded in (("\\040", " "), ("\\011", "\t"), ("\\012", "\n"), ("\\134", chr(92))):
+            value = value.replace(encoded, decoded)
+        result.add(Path(value))
+    return result
+
+
 def _read_stage_manifest(root: Path, expected_commit: str | None, expected_tree: str | None):
     info = os.lstat(root)
     parent_info = os.lstat(root.parent)
@@ -197,6 +215,9 @@ def _read_stage_manifest(root: Path, expected_commit: str | None, expected_tree:
     if not stat.S_ISREG(mi.st_mode) or mi.st_uid != 0 or mi.st_gid != 0 or mi.st_nlink != 1 or mi.st_dev != info.st_dev or stat.S_IMODE(mi.st_mode) != 0o600:
         raise SafetyError("Staging manifest identity mismatch")
     entries = parse_stage_manifest(manifest.read_text(encoding="ascii"), expected_commit, expected_tree)
+    mounts = mountpoint_paths()
+    if root in mounts:
+        raise SafetyError("Staging root is a mountpoint")
     expected_files = set(entries) | {".native-manifest"}
     expected_dirs = set()
     for rel in entries:
@@ -210,6 +231,8 @@ def _read_stage_manifest(root: Path, expected_commit: str | None, expected_tree:
         for name in dirs:
             item = base / name
             di = os.lstat(item)
+            if item in mounts:
+                raise SafetyError("Staged tree contains an unexpected mountpoint")
             if not stat.S_ISDIR(di.st_mode) or di.st_uid != 0 or di.st_gid != 0 or stat.S_IMODE(di.st_mode) != 0o755 or di.st_dev != info.st_dev:
                 raise SafetyError("Unsafe directory in staged tree")
             actual_dirs.add(str(item.relative_to(root)))
@@ -364,10 +387,14 @@ def uninstall_managed(installer):
 def retained_snapshot():
     result = {}
     root_info = os.lstat(ETC)
+    if ETC in mountpoint_paths():
+        raise SafetyError("Retained configuration root is a mountpoint")
     if not stat.S_ISDIR(root_info.st_mode):
         raise SafetyError("Retained configuration root is not a directory")
     for path in (ETC, *sorted(ETC.rglob("*"))):
         info = os.lstat(path)
+        if path != ETC and stat.S_ISDIR(info.st_mode) and path in mountpoint_paths():
+            raise SafetyError("Retained configuration contains a mountpoint")
         if info.st_dev != root_info.st_dev:
             raise SafetyError("Retained configuration contains a mount boundary")
         if stat.S_ISREG(info.st_mode):

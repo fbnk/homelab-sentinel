@@ -29,6 +29,10 @@ for directory in /opt /etc /etc/systemd /etc/systemd/system /run /run/systemd /r
     else echo "HOLD: writable parent $directory" >&2; exit 1; fi
   fi
 done
+for directory in /etc/systemd /etc/systemd/system /run/systemd /run/systemd/system; do
+  mount_target="$(/usr/bin/findmnt -n -o TARGET --target "$directory")"
+  [[ "$mount_target" != "$directory" ]] || { echo "HOLD: unexpected mountpoint $directory" >&2; exit 1; }
+done
 if sudo test -L "$LOCK"; then echo "HOLD: lock symlink." >&2; exit 1; fi
 if sudo test -e "$LOCK"; then
   [[ "$(sudo /usr/bin/stat -c '%u:%g:%h:%a:%F' "$LOCK")" == "0:0:1:600:regular file" ]] || { echo "HOLD: unsafe lock metadata." >&2; exit 1; }

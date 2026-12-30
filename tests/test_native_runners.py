@@ -58,6 +58,7 @@ class NativeRunnerSourceTests(unittest.TestCase):
         self.assertIn("oflag=excl", source)
         self.assertIn("git hash-object", source)
         self.assertIn("/run/systemd/system", source)
+        self.assertIn("/usr/bin/findmnt", source)
         self.assertNotIn("/usr/bin/tar", source)
         self.assertNotIn("chown -R", source)
         self.assertNotIn("find ", source)
