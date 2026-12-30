@@ -120,6 +120,16 @@ ordered upload-ready, TCP acknowledgement, helper-final, helper-inactive,
 upload-final and upload-inactive transitions. Each unit is stopped only when
 its exact invocation is still active; an already completed invocation does
 not prevent safe handling of the other probe.
+Stop failures are recorded independently for each owned invocation, including
+command failures and timeouts, so one failed stop does not skip the other probe.
+
+One test01 compatibility risk remains intentionally unresolved: systemd may
+reap or garbage-collect an inactive oneshot unit's transient state after exit.
+A subsequent `systemctl show` can then lack the prior InvocationID even when
+the probe process exited successfully, producing a false HOLD. This has not
+been confirmed as a defect on test01. Preserve the diagnostic and inspect the
+actual manager behavior before changing the runner; do not weaken invocation
+identity checks speculatively.
 
 These are active probes of the installed units with a temporary test payload
 in place of the normal application command. They do not prove normal
