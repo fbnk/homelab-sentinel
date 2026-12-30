@@ -39,7 +39,11 @@ locked with nonblocking `flock`. The stager keeps that exact file descriptor
 open and passes it to the child runner. The runner checks the inherited
 descriptor against the lock path and confirms a separate open description
 cannot acquire the lock. There is one lock acquisition, before staging, held
-through execution and cleanup. No background sleep process or PID-liveness
+through execution and cleanup. The runner has a bounded 360-second deadline.
+On timeout the stager sends SIGINT to the isolated child process group, waits
+for controlled runner-side diagnostics/cleanup, then escalates to SIGTERM and
+SIGKILL only after bounded grace periods. The lock descriptor remains open
+until the child has exited. No background sleep process or PID-liveness
 heuristic is used.
 
 The child runs only the verified root-owned staged runner with Python isolated
@@ -67,6 +71,11 @@ typed normal Python exception. The installer's compensation must perform its
 own second successful real manager reload. After rollback, the complete
 retained snapshot is compared and one snapshot-authorized cleanup removes all
 retained objects, including the nested fixture and parent directory.
+
+The installer writes its managed installation manifest with mode `0644`,
+matching the uninstall path policy. The offline regression calls the real
+`write_new` implementation under a restrictive umask and checks the resulting
+mode and invoking-user ownership without using `chown`.
 
 Upload rollback also validates the complete pre-change retained inventory and
 checks the restored bytes and metadata. Atomic replacement may change the

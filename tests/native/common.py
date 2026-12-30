@@ -40,6 +40,20 @@ class InjectedFailure(RuntimeError):
         self.marker = marker
 
 
+
+def attempt_owned_stops(targets, stopper):
+    """Attempt every runner-owned stop independently; report safe failure classes."""
+    errors = []
+    for unit, pid, invocation in targets:
+        if pid is None or invocation is None:
+            continue
+        try:
+            stopper(unit, pid, invocation)
+        except Exception as exc:
+            errors.append((unit, type(exc).__name__))
+    return errors
+
+
 def command(args, *, capture=True, check=True, timeout=45):
     return subprocess.run(args, text=True, capture_output=capture, check=check,
                           timeout=timeout, cwd="/", env=ENV)
@@ -532,8 +546,8 @@ def configure_synthetic_upload(installer):
     manifest_info = os.lstat(manifest)
     if (not stat.S_ISREG(manifest_info.st_mode) or manifest_info.st_uid != 0
             or manifest_info.st_gid != 0 or manifest_info.st_nlink != 1
-            or stat.S_IMODE(manifest_info.st_mode) != 0o600):
-        raise SafetyError("Synthetic upload manifest source identity mismatch")
+            or stat.S_IMODE(manifest_info.st_mode) != 0o644):
+        raise SafetyError("Synthetic upload manifest identity mismatch")
     old_manifest = safe_read_regular(manifest, expected_info=manifest_info, max_bytes=1024 * 1024)
     managed = installer.verified_inventory(old_manifest)
     managed[UNITS / (installer.SERVICE + ".d") / "10-upload.conf"] = dropin

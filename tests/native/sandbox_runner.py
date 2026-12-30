@@ -28,7 +28,8 @@ from common import (
     APP, ETC, STAGE, SafetyError, assert_initially_clean, assert_file, safe_read_regular, assert_not_mountpoint,
     configure_synthetic_upload, host_guard, load_installer, remove_generated_tree,
     remove_retained_config, retained_snapshot, systemctl, show, uninstall_managed,
-    UploadHelperSequence, tcp_nonce_gate, validate_peer_payload, verify_staged_sources, write_safe_diagnostic,
+    UploadHelperSequence, tcp_nonce_gate, validate_peer_payload, attempt_owned_stops,
+    verify_staged_sources, write_safe_diagnostic,
 )
 
 PROBE_DIR = Path("/opt/sentinel-alpha3-native-probe")
@@ -743,18 +744,19 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
             helper_conn.close()
         if upload_conn is not None:
             upload_conn.close()
-        stop_errors = []
-        for target_unit, target_pid, target_invocation in (
-            (helper_unit, helper_pid, helper_invocation),
-            (unit, upload_pid, upload_invocation),
-        ):
-            if target_pid is not None and target_invocation is not None:
-                try:
-                    stop_own_invocation(target_unit, target_pid, target_invocation)
-                except SafetyError:
-                    stop_errors.append(target_unit)
+        stop_errors = attempt_owned_stops(
+            (
+                (helper_unit, helper_pid, helper_invocation),
+                (unit, upload_pid, upload_invocation),
+            ),
+            stop_own_invocation,
+        )
         if stop_errors:
-            raise SafetyError("One or more owned probe invocations could not be safely stopped; evidence preserved")
+            summary = ", ".join(f"{unit_name}:{failure}" for unit_name, failure in stop_errors)
+            raise SafetyError(
+                "One or more owned probe invocations could not be safely stopped "
+                f"({summary}); evidence preserved"
+            )
         raise
     finally:
         if tcp is not None:
