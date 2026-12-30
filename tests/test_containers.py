@@ -105,8 +105,26 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(containers.read_helper_status(self.cfg, NOW), (containers.unknown(NAMES), False))
 
     def test_oversize_rejected(self):
-        self.file.write_bytes(b"x" * (containers.MAX_BYTES + 1))
-        self.assertEqual(containers.read_helper_status(self.cfg, NOW), (containers.unknown(NAMES), None))
+        # Exercise the exact size boundary with valid JSON and safe file modes.
+        # The exact-limit payload reaches JSON/schema validation; +1 is rejected
+        # by the size guard before the parser is called.
+        payload = {"schema_version": 1, "host": self.cfg.name, "generated_at": NOW,
+                   "containers": self.states, "docker": True, "padding": ""}
+        for size in (containers.MAX_BYTES, containers.MAX_BYTES + 1):
+            payload["padding"] = ""
+            encoded = json.dumps(payload, separators=(",", ":")).encode()
+            payload["padding"] = "x" * (size - len(encoded))
+            data = json.dumps(payload, separators=(",", ":")).encode()
+            self.assertEqual(len(data), size)
+            self.file.write_bytes(data)
+            self.file.chmod(0o644)
+            with patch("sentinel.containers.json.loads", wraps=json.loads) as loads:
+                self.assertEqual(containers.read_helper_status(self.cfg, NOW),
+                                 (containers.unknown(NAMES), None))
+                if size == containers.MAX_BYTES:
+                    loads.assert_called_once()
+                else:
+                    loads.assert_not_called()
 
 
 class CadvisorTests(unittest.TestCase):
