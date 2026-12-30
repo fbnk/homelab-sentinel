@@ -23,6 +23,15 @@ class NativeRunnerSourceTests(unittest.TestCase):
         self.assertIn("6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9", common)
         self.assertIn("f1cdceea1822f53f9a009a726e7b3a1b20b74101", common)
 
+    def test_unprivileged_bootstrap_pins_both_trees_before_staging(self):
+        source = (NATIVE / "bootstrap.sh").read_text()
+        self.assertIn('if [[ "$UID" -eq 0 ]]', source)
+        self.assertIn('git -C "$ROOT" archive "$RUNNER_COMMIT"', source)
+        self.assertIn('git -C "$ROOT" archive "$RUNTIME_COMMIT"', source)
+        self.assertIn('RUNNER_TREE=', source)
+        self.assertIn('RUNTIME_TREE=', source)
+        self.assertIn('sudo /usr/bin/python3 -I -B "$ENTRY"', source)
+
     def test_no_recursive_delete_or_system_wide_reset(self):
         for path in NATIVE.glob("*.py"):
             source = path.read_text()
