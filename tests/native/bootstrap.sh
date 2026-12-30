@@ -10,8 +10,8 @@ read -r CONSENT
 [[ "$CONSENT" == TEST01-NATIVE-ACCEPTANCE ]] || { echo "HOLD: consent not given."; exit 2; }
 
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-RUNNER_COMMIT="8838e6dfe998027a1cab017683b44c7acdf1ae4d"
-RUNNER_TREE="dc50db6cc7b86ec2578f2fe32b983ac69b5b2aaa"
+RUNNER_COMMIT="6f96bb33320f4008c57a2a5ba4eade23fe4d45c3"
+RUNNER_TREE="fa9343754490b53ea170881d11765646db96a079"
 RUNTIME_COMMIT="6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9"
 RUNTIME_TREE="f1cdceea1822f53f9a009a726e7b3a1b20b74101"
 RUNNER_STAGE="/opt/sentinel-alpha3-native-acceptance-runner"
