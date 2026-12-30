@@ -239,7 +239,7 @@ def run_runner(args, env, lock_fd, timeout=360, interrupt_grace=20, terminate_gr
         args, cwd="/", env=env, pass_fds=(lock_fd,), start_new_session=True)
     try:
         return child.wait(timeout=timeout)
-    except subprocess.TimeoutExpired:
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
         try:
             os.killpg(child.pid, signal.SIGINT)
         except ProcessLookupError:
@@ -260,7 +260,7 @@ def run_runner(args, env, lock_fd, timeout=360, interrupt_grace=20, terminate_gr
                     pass
                 child.wait()
         raise RuntimeError(
-            "runner exceeded its bounded deadline; controlled shutdown completed; lock retained until exit"
+            "runner interrupted or exceeded its bounded deadline; controlled shutdown completed; lock retained until exit"
         )
 
 

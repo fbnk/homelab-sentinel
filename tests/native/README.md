@@ -1,7 +1,10 @@
 # Native acceptance runners
 
 These runners are destructive by design and restricted to the disposable Linux
-host `test01`. Run the bootstrap as the ordinary checkout owner, without sudo:
+host `test01`. Use only the exact independently reviewed and approved Git commit.
+Verify that the checked-out bootstrap bytes match that commit before invoking it;
+a mutable branch or unverified working-tree launcher is not a trusted root anchor.
+Run the bootstrap as the ordinary checkout owner, without sudo:
 
 ```bash
 bash tests/native/bootstrap.sh rollback
@@ -40,10 +43,13 @@ open and passes it to the child runner. The runner checks the inherited
 descriptor against the lock path and confirms a separate open description
 cannot acquire the lock. There is one lock acquisition, before staging, held
 through execution and cleanup. The runner has a bounded 360-second deadline.
-On timeout the stager sends SIGINT to the isolated child process group, waits
+On timeout or a caught Ctrl-C interruption, the stager sends SIGINT to the
+isolated child process group, waits
 for controlled runner-side diagnostics/cleanup, then escalates to SIGTERM and
 SIGKILL only after bounded grace periods. The lock descriptor remains open
-until the child has exited. No background sleep process or PID-liveness
+until the child has exited. An abrupt termination of the stager itself (for
+example SIGKILL or host shutdown) cannot guarantee cleanup; preserve evidence
+and verify the managed state before retrying. No background sleep process or PID-liveness
 heuristic is used.
 
 The child runs only the verified root-owned staged runner with Python isolated

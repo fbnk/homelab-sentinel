@@ -184,6 +184,20 @@ class NativeRunnerSourceTests(unittest.TestCase):
                 self.assertEqual(runner.exists(), not cleanup)
                 self.assertEqual(runtime.exists(), not cleanup)
 
+    def test_root_stager_keyboard_interrupt_requests_controlled_shutdown(self):
+        source, _ = self.extract_root_stager()
+        namespace = {"__name__": "native_stager_interrupt_test"}
+        exec(compile(source, "embedded-root-stager.py", "exec"), namespace)
+        with patch.object(namespace["subprocess"], "Popen") as popen, \
+             patch.object(namespace["os"], "killpg") as kill:
+            child = popen.return_value
+            child.pid = 98765
+            child.wait.side_effect = [KeyboardInterrupt(), 0]
+            with self.assertRaisesRegex(RuntimeError, "controlled shutdown completed"):
+                namespace["run_runner"](["synthetic"], {}, 9, timeout=360)
+            kill.assert_called_once_with(child.pid, namespace["signal"].SIGINT)
+            self.assertEqual(child.wait.call_count, 2)
+
     def test_root_stager_timeout_requests_controlled_shutdown_before_return(self):
         source, _ = self.extract_root_stager()
         namespace = {"__name__": "native_stager_timeout_test"}
