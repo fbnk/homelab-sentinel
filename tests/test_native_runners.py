@@ -5,13 +5,18 @@ These tests do not execute systemd units or claim native sandbox/rollback eviden
 import ast
 import errno
 import fcntl
+import io
 import os
+import re
+import socket
+import threading
 from pathlib import Path
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 NATIVE = ROOT / "tests" / "native"
@@ -26,11 +31,241 @@ from common import (
     validate_peer_payload,
     validate_stage_inventory,
     validate_staged_type,
+    UploadHelperSequence, tcp_nonce_gate,
+    retained_snapshot, compare_retained_snapshot,
+    remove_retained_config, validate_operator_fixture_snapshot,
+    expected_stage_entries, validate_manifest_entries,
     verify_git_blob_bytes,
 )
 
 
 class NativeRunnerSourceTests(unittest.TestCase):
+    def extract_root_stager(self):
+        source = (NATIVE / "bootstrap.sh").read_text()
+        match = re.search(r'ROOT_STAGER="\$\(cat <<\'PY\'\n(.*?)\nPY\n\)"', source, re.S)
+        self.assertIsNotNone(match, "embedded root stager must be present")
+        return match.group(1), source
+
+    def test_actual_root_stager_rejects_bad_stream_and_stages_verified_bytes(self):
+        source, _ = self.extract_root_stager()
+        namespace = {"__name__": "native_stager_offline_test"}
+        exec(compile(source, "embedded-root-stager.py", "exec"), namespace)
+        manifest = namespace["ALL"]
+        def source_path(path):
+            if path in {"common.py", "rollback_runner.py", "sandbox_runner.py"}:
+                return NATIVE / path
+            return ROOT / path
+        payload = b"".join(source_path(path).read_bytes() for path, _, _ in manifest)
+        verified = namespace["read_and_verify_payload"](io.BytesIO(payload))
+        self.assertEqual(len(verified), 19)
+
+        mutated = bytearray(payload)
+        mutated[0] ^= 1
+        with self.assertRaises(RuntimeError):
+            namespace["read_and_verify_payload"](io.BytesIO(mutated))
+        with self.assertRaises(RuntimeError):
+            namespace["read_and_verify_payload"](io.BytesIO(payload[:-1]))
+        with self.assertRaises(RuntimeError):
+            namespace["read_and_verify_payload"](io.BytesIO(payload + b"unexpected"))
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            namespace["RUNNER_STAGE"] = root / "runner"
+            namespace["RUNTIME_STAGE"] = root / "runtime"
+            namespace["stage_verified_payload"](verified)
+            for path, _, size in manifest:
+                stage = namespace["RUNNER_STAGE"] if path in {
+                    "common.py", "rollback_runner.py", "sandbox_runner.py"
+                } else namespace["RUNTIME_STAGE"]
+                target = stage / path
+                self.assertTrue(target.is_file())
+                self.assertEqual(target.stat().st_size, size)
+                self.assertEqual(target.read_bytes(), source_path(path).read_bytes())
+            self.assertEqual(
+                set(p.name for p in namespace["RUNNER_STAGE"].iterdir()),
+                {"common.py", "rollback_runner.py", "sandbox_runner.py", ".native-manifest"},
+            )
+            self.assertTrue((namespace["RUNTIME_STAGE"] / ".native-manifest").is_file())
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            target = root / "foreign"
+            target.mkdir()
+            (target / "keep").write_text("preserve")
+            link = root / "runner"
+            link.symlink_to(target, target_is_directory=True)
+            namespace["RUNNER_STAGE"] = link
+            namespace["RUNTIME_STAGE"] = root / "runtime"
+            with self.assertRaises(RuntimeError):
+                namespace["stage_verified_payload"](verified)
+            self.assertEqual((target / "keep").read_text(), "preserve")
+            self.assertFalse(namespace["RUNTIME_STAGE"].exists())
+
+    def test_cleanup_manifest_is_compared_to_original_stager_table(self):
+        source, _ = self.extract_root_stager()
+        namespace = {"__name__": "native_manifest_offline_test"}
+        exec(compile(source, "embedded-root-stager.py", "exec"), namespace)
+        runner_rows = "\\n".join(
+            f"FILE\\t{path}\\t{blob}\\t{size}"
+            for path, blob, size in namespace["RUNNER"])
+        runtime_rows = "\\n".join(
+            f"FILE\\t{path}\\t{blob}\\t{size}"
+            for path, blob, size in namespace["RUNTIME"])
+        env = {
+            "SENTINEL_NATIVE_RUNNER_COMMIT": namespace["RUNNER_COMMIT"],
+            "SENTINEL_NATIVE_RUNNER_TREE": namespace["RUNNER_TREE"],
+            "SENTINEL_NATIVE_RUNNER_MANIFEST": runner_rows,
+            "SENTINEL_NATIVE_RUNTIME_MANIFEST": runtime_rows,
+        }
+        with patch.dict(os.environ, env):
+            expected_runner = expected_stage_entries("runner")
+            expected_runtime = expected_stage_entries("runtime")
+            self.assertEqual(len(expected_runner), 3)
+            self.assertEqual(len(expected_runtime), 16)
+            self.assertTrue(validate_manifest_entries(expected_runner, dict(expected_runner)))
+            mutated = dict(expected_runner)
+            mutated["common.py"] = ("0" * 40, mutated["common.py"][1])
+            with self.assertRaises(SafetyError):
+                validate_manifest_entries(mutated, expected_runner)
+
+    def test_actual_root_stager_lock_is_exclusive_and_no_follow(self):
+        source, _ = self.extract_root_stager()
+        namespace = {"__name__": "native_stager_lock_test"}
+        exec(compile(source, "embedded-root-stager.py", "exec"), namespace)
+        with tempfile.TemporaryDirectory() as temp:
+            lock = Path(temp) / "lock"
+            first = namespace["acquire_lock"](lock)
+            try:
+                with self.assertRaises(RuntimeError):
+                    namespace["acquire_lock"](lock)
+            finally:
+                os.close(first)
+            target = Path(temp) / "target"
+            target.write_text("untouched")
+            link = Path(temp) / "link"
+            link.symlink_to(target)
+            with self.assertRaises(OSError):
+                namespace["acquire_lock"](link)
+            self.assertEqual(target.read_text(), "untouched")
+
+    def test_reinstall_retained_fixture_happy_path_and_snapshot_cleanup(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "etc"
+            root.mkdir(mode=0o755)
+            os.chmod(root, 0o755)
+            (root / "agent.toml").write_bytes(b"name = \"acceptance-01\"\\n")
+            os.chmod(root / "agent.toml", 0o644)
+            (root / "write-token").write_bytes(b"t" * 64)
+            os.chmod(root / "write-token", 0o600)
+            fixture = root / "operator-fixture"
+            fixture.mkdir(mode=0o700)
+            os.chmod(fixture, 0o700)
+            note = fixture / "note"
+            note.write_bytes(b"synthetic retained operator data\\n")
+            os.chmod(note, 0o600)
+
+            before = retained_snapshot(root)
+            validate_operator_fixture_snapshot(before)
+            # Simulate uninstall/reinstall preserving the complete config tree.
+            compare_retained_snapshot(before, retained_snapshot(root))
+            rogue = fixture / "unexpected"
+            rogue.write_text("not owned by the runner")
+            with self.assertRaises(SafetyError):
+                compare_retained_snapshot(before, retained_snapshot(root))
+            rogue.unlink()
+            note.write_bytes(b"mutated fixture\\n")
+            with self.assertRaises(SafetyError):
+                compare_retained_snapshot(before, retained_snapshot(root))
+            note.write_bytes(b"synthetic retained operator data\\n")
+            compare_retained_snapshot(before, retained_snapshot(root))
+
+            remove_retained_config(before, root=root)
+            self.assertFalse(root.exists())
+
+    def test_upload_helper_full_protocol_and_framed_tcp_gate(self):
+        sequence = UploadHelperSequence()
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        nonce = "a" * 48
+        errors = []
+
+        def gate():
+            try:
+                tcp_nonce_gate(listener, nonce, timeout=3)
+            except BaseException as exc:
+                errors.append(exc)
+
+        worker = threading.Thread(target=gate)
+        worker.start()
+        with socket.create_connection(listener.getsockname(), timeout=3) as client:
+            stream = client.makefile("rwb", buffering=0)
+            stream.write((nonce + "\\n").encode("ascii"))
+            self.assertEqual(stream.readline(128), ("GO " + nonce + "\\n").encode("ascii"))
+            stream.close()
+        worker.join(timeout=3)
+        listener.close()
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(errors, [])
+
+        for event in ("upload-ready", "tcp-go", "helper-final",
+                      "helper-inactive", "upload-final", "upload-inactive"):
+            sequence.advance(event)
+        self.assertTrue(sequence.complete())
+
+        wrong = UploadHelperSequence()
+        wrong.advance("upload-ready")
+        with self.assertRaises(SafetyError):
+            wrong.advance("helper-final")
+        with self.assertRaises(SafetyError):
+            wrong.complete()
+
+        bad_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        bad_listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        bad_listener.bind(("127.0.0.1", 0))
+        bad_listener.listen(1)
+        bad_errors = []
+        def bad_gate():
+            try:
+                tcp_nonce_gate(bad_listener, nonce, timeout=3)
+            except BaseException as exc:
+                bad_errors.append(exc)
+        bad_worker = threading.Thread(target=bad_gate)
+        bad_worker.start()
+        with socket.create_connection(bad_listener.getsockname(), timeout=3) as client:
+            client.sendall(b"wrong-nonce\\n")
+            client.settimeout(1)
+            self.assertEqual(client.recv(1), b"")
+        bad_worker.join(timeout=3)
+        bad_listener.close()
+        self.assertFalse(bad_worker.is_alive())
+        self.assertEqual(len(bad_errors), 1)
+        self.assertIsInstance(bad_errors[0], SafetyError)
+
+        bad_listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        bad_listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        bad_listener.bind(("127.0.0.1", 0))
+        bad_listener.listen(1)
+        bad_errors = []
+        def bad_gate():
+            try:
+                tcp_nonce_gate(bad_listener, nonce, timeout=3)
+            except BaseException as exc:
+                bad_errors.append(exc)
+        bad_worker = threading.Thread(target=bad_gate)
+        bad_worker.start()
+        with socket.create_connection(bad_listener.getsockname(), timeout=3) as client:
+            client.sendall(b"wrong-nonce\\n")
+            client.settimeout(1)
+            with self.assertRaises(TimeoutError):
+                client.recv(1)
+        bad_worker.join(timeout=3)
+        bad_listener.close()
+        self.assertFalse(bad_worker.is_alive())
+        self.assertEqual(len(bad_errors), 1)
+        self.assertIsInstance(bad_errors[0], SafetyError)
+
     def test_runner_sources_and_embedded_probe_compile(self):
         for name in ("common.py", "rollback_runner.py", "sandbox_runner.py"):
             source = (NATIVE / name).read_text()
@@ -48,19 +283,35 @@ class NativeRunnerSourceTests(unittest.TestCase):
     def test_bootstrap_shell_syntax_and_bounded_root_data_staging(self):
         subprocess.run(["bash", "-n", str(NATIVE / "bootstrap.sh")], check=True)
         source = (NATIVE / "bootstrap.sh").read_text()
+        stager, _ = self.extract_root_stager()
         self.assertIn("TEST01-NATIVE-ACCEPTANCE", source)
-        self.assertIn('RUNNER_COMMIT="25c1030c0442350607db044adb7ce16ad6779e0e"', source)
-        self.assertIn('RUNNER_TREE="f709e63961fefd901b76d4d01979a7111e77fc07"', source)
-        self.assertIn('RUNTIME_COMMIT="6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9"', source)
-        self.assertIn("sudo /usr/bin/id -g", source)
-        self.assertIn("flock --no-fork -n", source)
-        self.assertIn("sudo /usr/bin/kill -0", source)
-        self.assertIn("os.O_EXCL", source)
-        self.assertIn("os.O_NOFOLLOW", source)
-        self.assertIn("git hash-object", source)
-        self.assertIn("/run/systemd/system", source)
-        self.assertIn("/usr/bin/findmnt", source)
-        self.assertNotIn("/usr/bin/tar", source)
+        self.assertIn('RUNNER_COMMIT = "56728051d5e79599d80d2d886169c4dfed76d866"', stager)
+        self.assertIn('RUNNER_TREE = "67ea236b8455f59e1af9739d8eda7c76fc8914a6"', stager)
+        self.assertIn('("common.py", "fdf575897784b4c0fd523c0fec0e9c3729292863", 28904)', stager)
+        self.assertIn('("rollback_runner.py", "7878e915870fc7cb463ad2f329383ac482ad9ca1", 12750)', stager)
+        self.assertIn('("sandbox_runner.py", "b2c6dcc03acaab3bf26aa798b76764c771afbb49", 45954)', stager)
+        self.assertIn("RUNTIME_COMMIT =", stager)
+        self.assertIn("RUNTIME_TREE =", stager)
+        self.assertIn("len(RUNNER) == 3", stager)
+        self.assertIn("len(RUNTIME) == 16", stager)
+        self.assertIn("read_and_verify_payload", stager)
+        self.assertIn("git_blob_id(data)", stager)
+        self.assertIn("O_NOFOLLOW", stager)
+        self.assertIn("O_EXCL", stager)
+        self.assertIn("pass_fds=(lock_fd,)", stager)
+        self.assertIn("SENTINEL_NATIVE_LOCK_FD", stager)
+        self.assertIn("SENTINEL_NATIVE_RUNNER_COMMIT", stager)
+        self.assertIn("SENTINEL_NATIVE_RUNNER_MANIFEST", stager)
+        self.assertIn("SENTINEL_NATIVE_RUNTIME_MANIFEST", stager)
+        self.assertIn("SENTINEL_NATIVE_RUNNER_MANIFEST", stager)
+        self.assertIn("SENTINEL_NATIVE_RUNTIME_MANIFEST", stager)
+        self.assertNotIn("ls-tree", source)
+        self.assertNotIn("git hash-object", source)
+        self.assertNotIn("oflag=excl", source)
+        self.assertNotIn("flock --no-fork", source)
+        self.assertNotIn("sleep 86400", source)
+        self.assertNotIn("sudo /usr/bin/kill", source)
+        self.assertNotIn("tar -", source)
         self.assertNotIn("chown -R", source)
         self.assertNotIn("find ", source)
 
@@ -143,16 +394,20 @@ class NativeRunnerSourceTests(unittest.TestCase):
     def test_sandbox_uses_authenticated_peer_and_live_invocation(self):
         source = (NATIVE / "sandbox_runner.py").read_text()
         self.assertIn("socket.SO_PEERCRED", source)
+        self.assertIn("proc_effective_gid", source)
         self.assertIn("InvocationID", source)
         self.assertIn("ControlGroup", source)
         self.assertIn("MainPID", source)
-        self.assertIn("proc_effective_gid", source)
         self.assertIn("validate_peer_payload", source)
-        self.assertIn("upload_source_credential_denied", source)
         self.assertIn("system.posix_acl_access", source)
+        self.assertIn("upload_source_credential_denied", source)
         self.assertIn("DynamicUser", source)
         self.assertIn("Upload TCP nonce did not match", source)
         self.assertNotIn("--token-sha", source)
+        self.assertIn("result_listener_pair()", source)
+        self.assertIn("sequence.complete()", source)
+        self.assertIn("tcp_nonce_gate(tcp", source)
+        self.assertNotIn("os.O_TRUNC", source)
 
     def test_cleanup_is_snapshot_based_not_recursive(self):
         for path in NATIVE.glob("*.py"):

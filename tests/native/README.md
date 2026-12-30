@@ -1,86 +1,140 @@
 # Native acceptance runners
 
-These runners are destructive by design and are restricted to the disposable host
-named `test01`. Run the bootstrap as the ordinary checkout owner, not with sudo.
-It verifies pinned Git commit/tree/blob IDs, stages the runner and runtime archives
-into root-owned directories, then executes only the root-owned staged runner with
-Python isolated mode. The runner requires a running systemd manager and explicit
-confirmation. Both acquire one exclusive lock and refuse pre-existing managed
-Sentinel paths or units. Direct execution of checkout copies is refused.
-
-Both runners stage the immutable runtime commit
-`6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9` from the local Git object database
-into a root-owned path. They do not use the current working-tree runtime as
-installer input. A staged-source or preflight mismatch is a HOLD.
-
-## Rollback runner
-
-From the repository root:
+These runners are destructive by design and restricted to the disposable Linux
+host `test01`. Run the bootstrap as the ordinary checkout owner, without sudo:
 
 ```bash
 bash tests/native/bootstrap.sh rollback
-```
-
-It exercises three ordinary-exception rollback paths using real managed files,
-real `systemd-analyze verify`, real manager reloads, and real unit readback:
-
-- Fresh install with helper units.
-- Upload onboarding with a synthetic token and managed upload drop-in.
-- Reinstall after managed uninstall, preserving the complete synthetic
-  configuration tree including bytes, ownership, modes, and inodes.
-
-For each scenario, a one-shot hook delegates the exact command and keyword
-arguments to the installer's real `run`. It disarms before the first successful
-`systemctl daemon-reload`, independently verifies the intermediate installed
-state, and then raises a typed test exception. The installer must perform its
-own compensation and a second successful real manager reload.
-
-This is evidence for rollback after a controlled Python exception. It is not
-evidence for recovery from SIGKILL, kernel failure, power loss, or an actual
-systemd command failure.
-
-## Sandbox runner
-
-From the repository root:
-
-```bash
 bash tests/native/bootstrap.sh sandbox
 ```
 
-It creates synthetic recovery configuration and a synthetic upload credential,
-then probes the installed local collector, upload collector, and helper under
-their real installed systemd unit names. Temporary runtime drop-ins replace
-only `ExecStart`; the installed UID, capabilities, namespaces, credential
-directives, filesystem protections, runtime directory, and other hardening
-properties are read back and compared before and after each probe.
+The launcher checks Linux, hostname and systemd PID 1, then requires the
+operator to type `TEST01-NATIVE-ACCEPTANCE`. The root stager repeats the host
+and effective UID/GID checks and validates the complete required parent chain
+and critical systemd mountpoints before creating its lock or staging anything.
 
-The local collector and helper are checked for non-root/root identity as
-appropriate, AF_UNIX positive controls, AF_INET/AF_INET6 policy denials,
-private network namespaces, read-only protected-file access, and writable
-private temporary storage. The upload collector proves a successful read via the production
-`transport.read_token` function, separately proves that its DynamicUser cannot
-open the existing 0600 source credential, and completes a loopback TCP nonce
-round-trip. While that same collector invocation is held alive after the
-successful credential read, the helper must be unable to open either the
-source credential or the live systemd credential path. Host-side existence,
-mode, ACL and byte controls are checked before and after the helper probe;
-ENOENT by itself is not a PASS.
+## Immutable staging and lock lifetime
+
+The bootstrap embeds a fixed manifest for exactly three reviewed runner blobs
+and sixteen runtime blobs. Every entry contains its canonical relative path,
+Git blob SHA-1 and exact byte size. The unprivileged side streams each object
+from the local Git object database with a strict size bound. A single
+root-controlled stager then reads the complete bounded stream, verifies all
+nineteen actual byte sequences against its own embedded manifest, rejects
+truncation and trailing data, and only then creates either staging tree.
+
+The stager uses exclusive root-controlled directories and individual
+`O_EXCL | O_NOFOLLOW` file creation. It does not extract archives, use tar,
+recursively chown, or trust a manifest generated from the same untrusted
+listing that supplied the bytes. Each staged file is a regular single-link
+file with the exact expected size, mode and owner. The runner and runtime
+manifest files are generated from the fixed table, not from Git command
+metadata. The original path/blob/size tables are also passed from the stager
+to the child runner. The runner compares the on-disk manifests against those
+original tables both before execution and again before staging cleanup; a
+changed manifest cannot authorize deletion of different bytes.
+
+A root-only lock file is opened with `O_NOFOLLOW`, checked with `fstat`, and
+locked with nonblocking `flock`. The stager keeps that exact file descriptor
+open and passes it to the child runner. The runner checks the inherited
+descriptor against the lock path and confirms a separate open description
+cannot acquire the lock. There is one lock acquisition, before staging, held
+through execution and cleanup. No background sleep process or PID-liveness
+heuristic is used.
+
+The child runs only the verified root-owned staged runner with Python isolated
+mode. It receives the immutable runner commit/tree pins from the stager and
+revalidates the complete runner/runtime manifests and staged bytes before
+loading the pinned installer. A missing pin, changed byte, unexpected path,
+symlink, special file, mount boundary or metadata mismatch is HOLD.
+
+## Rollback runner
+
+`rollback` exercises three ordinary-exception compensation paths with real
+filesystem operations, `systemd-analyze verify`, manager reloads and unit
+readback:
+
+- Fresh local install with helper units.
+- Upload onboarding with a synthetic token and managed upload drop-in.
+- Reinstall after managed uninstall, preserving a complete synthetic
+  configuration tree containing the original config, upload credential and a
+  nested operator-owned fixture directory/file.
+
+The reinstall scenario captures and validates its exact retained inventory
+before uninstall and before injection. The post-reload hook verifies the
+forward state, disarms before the forward reload can be repeated, and raises a
+typed normal Python exception. The installer's compensation must perform its
+own second successful real manager reload. After rollback, the complete
+retained snapshot is compared and one snapshot-authorized cleanup removes all
+retained objects, including the nested fixture and parent directory.
+
+Upload rollback also validates the complete pre-change retained inventory and
+checks the restored bytes and metadata. Atomic replacement may change the
+configuration file inode; its content, type, ownership, mode and link count
+must still match.
+
+This proves rollback after a controlled normal Python exception with real
+filesystem and systemd operations. It does not prove recovery from SIGKILL,
+kernel failure, power loss, or an actual systemd command failure.
+
+## Sandbox runner
+
+`sandbox` probes the installed local collector, upload collector and helper
+under their real installed systemd unit names. Temporary runtime drop-ins
+replace only `ExecStart`; the effective command argv, fragment path,
+drop-in set, loaded state, reload state, unit type, timers and installed
+hardening properties are read back before starting a probe. The local collector
+must retain its `DynamicUser`, private-network, no-new-privileges and strict
+filesystem policy; the helper must retain its root identity and reviewed
+hardening properties.
+
+The local collector and helper exercise role identity, AF_UNIX positive
+controls, AF_INET/AF_INET6 policy denials, private network namespaces,
+protected-file read/write policy, private `/tmp` write/read, and a host
+`/tmp` canary hidden by `PrivateTmp`. Host-side IPv4 and IPv6 socket creation
+is a required positive control.
+
+The upload collector calls the production `transport.read_token` against its
+live systemd credential and proves a nonce-bound loopback TCP exchange. For
+the installed `DynamicUser` collector, the host-side loaded credential is
+checked as a root-owned 0440 file with its POSIX access ACL and exact bytes.
+The helper is probed while the exact upload collector PID, effective UID/GID,
+cgroup and InvocationID remain live. It must receive EACCES when opening both
+the existing 0600 source credential and the existing loaded systemd credential.
+Host-side existence, mode, ACL and byte controls are checked before and after
+the helper probe; ENOENT is not accepted as a policy denial.
+
+Upload and helper results use separate authenticated AF_UNIX listeners, so the
+collector's final report cannot race or impersonate the helper report. The TCP
+gate uses a bounded newline-framed nonce exchange. The protocol requires the
+ordered upload-ready, TCP acknowledgement, helper-final, helper-inactive,
+upload-final and upload-inactive transitions. Each unit is stopped only when
+its exact invocation is still active; an already completed invocation does
+not prevent safe handling of the other probe.
 
 These are active probes of the installed units with a temporary test payload
-in place of the normal application command. They are not a proof of every
-systemd sandbox property or a test of normal collection, Docker access, or
-remote delivery.
+in place of the normal application command. They do not prove normal
+collection, Docker access, remote delivery, or every systemd sandbox property.
 
-## Result semantics and cleanup
+## Cleanup and result semantics
 
-`PASS` is emitted only after all mandatory native probes, independent
-systemd-manager readback, and exact cleanup succeed. A missing prerequisite,
-unsupported kernel policy, timeout, ambiguous denial, or incomplete cleanup is
-`HOLD`, never a green result. Unexpected state stops the run and preserves
-evidence. No recursive deletion, broad reset, production credentials,
-production network endpoint, Docker socket, or production recovery source is
-used.
+Generated trees, retained configuration, canaries, drop-ins and result sockets
+are checked before the first unlink. File reads use `lstat`, type/owner/mode/
+link-count/size checks and `O_NOFOLLOW` bounded reads. Retained-tree traversal
+is top-down and stops at unexpected mounts or non-directories. Cleanup removes
+only exact inventoried objects individually. An unexpected path, symlink,
+mount, changed identity, changed bytes, timeout, ambiguous denial or incomplete
+cleanup produces HOLD and preserves evidence.
 
-The rollback runner proves compensation after a deliberately injected normal
-exception. It does not prove crash or power-loss recovery. The sandbox runner
-tests only the explicitly listed controls; omitted properties remain untested.
+A root-private diagnostic records only phase and failure class. It contains no
+raw traceback, command arguments, configuration, token or credential digest.
+
+Offline tests execute the actual embedded stager's byte verifier, staging
+writer and lock acquisition against temporary paths. They include mutated,
+truncated and trailing payloads, a symlink staging destination, lock contention,
+retained operator-fixture happy-path/cleanup, and the complete ordered
+upload/helper protocol with a local framed TCP nonce exchange. These are
+offline behavioral tests, not native systemd evidence.
+
+No native runner has been executed. Native PASS remains pending independent
+review, green CI and Fabian's explicit execution on disposable `test01`.
