@@ -1,0 +1,197 @@
+#!/usr/bin/env python3
+"""Native managed-path rollback acceptance. Requires disposable test01."""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import stat
+import sys
+
+from common import (
+    APP, ETC, STAGE, UNITS, ExclusiveLock, InjectedFailure, SafetyError,
+    assert_absent, assert_file, assert_initially_clean, assert_uninstalled,
+    configure_synthetic_upload, host_guard, load_installer, remove_generated_tree,
+    remove_retained_config, repository_root, retained_snapshot, stage_runtime,
+)
+
+
+def managed_snapshot(files):
+    expected_paths = set(files)
+    for path, expected in files.items():
+        info = os.lstat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0:
+            raise SafetyError("Managed file identity mismatch")
+        if stat.S_IMODE(info.st_mode) != 0o644 or path.read_bytes() != expected:
+            raise SafetyError("Managed file content or mode mismatch")
+    package = APP / "sentinel"
+    if set(package.iterdir()) != {p for p in expected_paths if p.parent == package}:
+        raise SafetyError("Unexpected installed package entries")
+    if set(APP.iterdir()) != {package, APP / "install-manifest.json"}:
+        raise SafetyError("Unexpected application directory entries")
+
+
+class PostReloadInjector:
+    def __init__(self, installer, marker, verify):
+        self.installer = installer
+        self.marker = marker
+        self.verify = verify
+        self.armed = True
+        self.injected = 0
+        self.reloads = 0
+
+    def __call__(self, *args, **kwargs):
+        result = self.installer.run(*args, **kwargs)
+        if args[:2] == (self.installer.SYSTEMCTL, "daemon-reload"):
+            self.reloads += 1
+            if self.armed:
+                self.armed = False
+                self.verify()
+                self.injected += 1
+                raise InjectedFailure(self.marker)
+        return result
+
+
+def expect_injected(call, injector, marker):
+    try:
+        call()
+    except InjectedFailure as exc:
+        if exc.marker != marker:
+            raise SafetyError("Unexpected injected-failure marker") from None
+    else:
+        raise SafetyError("Expected post-reload failure was not raised")
+    if injector.armed or injector.injected != 1 or injector.reloads != 2:
+        raise SafetyError("Injection/reload accounting did not match the required sequence")
+
+
+def rollback_fresh(installer):
+    installer.preflight(True, source=STAGE)
+    files = installer.plan("acceptance-01", source=STAGE, with_helper=True)
+    def verify():
+        managed_snapshot(files)
+        installer.check_stopped_units(files, runner=installer.run)
+    injector = PostReloadInjector(installer, "fresh-post-reload", verify)
+    expect_injected(lambda: installer.install(files, runner=injector),
+                    injector, "fresh-post-reload")
+    assert_uninstalled(installer)
+    assert_absent((ETC,))
+
+
+def rollback_upload(installer):
+    installer.preflight(True, source=STAGE)
+    files = installer.plan("acceptance-01", source=STAGE, with_helper=True)
+    installer.install(files)
+    installer.check_stopped_units(files)
+    installer.upload_preflight("acceptance-01")
+    old = (ETC / "agent.toml").read_bytes()
+    new = installer.upload_config("acceptance-01", "https://acceptance.invalid")
+    token = installer.token_bytes("0" * 64)
+    dropin = installer.source_bytes(STAGE / "deploy/systemd/upload.conf.example")
+    manifest = APP / installer.MANIFEST_NAME
+    old_manifest = manifest.read_bytes()
+    managed = installer.verified_inventory(old_manifest)
+    managed[UNITS / (installer.SERVICE + ".d") / "10-upload.conf"] = dropin
+    new_manifest = installer.manifest_bytes(managed)
+    expected = dict(managed)
+    expected[manifest] = new_manifest
+
+    def verify():
+        managed_snapshot(expected)
+        assert_file(ETC / "agent.toml", new, 0o644)
+        assert_file(ETC / "write-token", token, 0o600)
+        installer.check_stopped_units(managed, runner=installer.run)
+
+    injector = PostReloadInjector(installer, "upload-post-reload", verify)
+    expect_injected(
+        lambda: installer.configure_upload(
+            old, new, token, dropin, runner=injector,
+            inventory=(manifest, old_manifest, new_manifest),
+        ),
+        injector, "upload-post-reload",
+    )
+    if (ETC / "agent.toml").read_bytes() != old or manifest.read_bytes() != old_manifest:
+        raise SafetyError("Upload rollback did not restore original configuration bytes")
+    assert_absent((ETC / "write-token", UNITS / (installer.SERVICE + ".d")))
+    installer.check_stopped_units(files, runner=installer.run)
+    raw, old_inventory = installer.uninstall_preflight("acceptance-01")
+    installer.uninstall_installation(raw, old_inventory)
+    assert_uninstalled(installer)
+    remove_retained_config()
+
+
+def rollback_reinstall(installer):
+    installer.preflight(True, source=STAGE)
+    files = installer.plan("acceptance-01", source=STAGE, with_helper=True)
+    installer.install(files)
+    installer.check_stopped_units(files)
+    configure_synthetic_upload(installer)
+    fixture_dir = ETC / "operator-fixture"
+    fixture_dir.mkdir(mode=0o700)
+    os.chmod(fixture_dir, 0o700)
+    fixture = fixture_dir / "note"
+    fd = os.open(fixture, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as stream:
+        stream.write(b"synthetic retained operator data\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+
+    raw, old_inventory = installer.uninstall_preflight("acceptance-01")
+    installer.uninstall_installation(raw, old_inventory)
+    assert_uninstalled(installer)
+    before = retained_snapshot()
+    reinstall_files = installer.reinstall_plan(
+        "acceptance-01", with_helper=True, with_upload=True, source=STAGE,
+    )
+
+    def verify():
+        managed_snapshot(reinstall_files)
+        installer.check_stopped_units(reinstall_files, runner=installer.run)
+        if retained_snapshot() != before:
+            raise SafetyError("Retained configuration changed before injected failure")
+
+    injector = PostReloadInjector(installer, "reinstall-post-reload", verify)
+    expect_injected(
+        lambda: installer.install(
+            reinstall_files, preserve_config=True,
+            check_units=installer.check_stopped_units, runner=injector,
+        ),
+        injector, "reinstall-post-reload",
+    )
+    assert_uninstalled(installer)
+    if retained_snapshot() != before:
+        raise SafetyError("Reinstall rollback changed retained files or metadata")
+    os.unlink(fixture)
+    os.rmdir(fixture_dir)
+    remove_retained_config()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--confirm-disposable-test01", action="store_true")
+    args = parser.parse_args()
+    host_guard(args.confirm_disposable_test01)
+    with ExclusiveLock():
+        root = repository_root(Path(__file__))
+        stage_runtime(root)
+        installer = load_installer(STAGE)
+        try:
+            assert_initially_clean(installer)
+            print("HOST GUARD: PASS (test01)")
+            print("PINNED RUNTIME: PASS (6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9)")
+            rollback_fresh(installer)
+            print("ROLLBACK FRESH INSTALL: PASS")
+            rollback_upload(installer)
+            print("ROLLBACK UPLOAD ONBOARDING: PASS")
+            rollback_reinstall(installer)
+            print("ROLLBACK REINSTALL: PASS")
+            assert_uninstalled(installer)
+            remove_generated_tree(STAGE)
+            print("CLEANUP: PASS")
+            print("RESULT: PASS (native managed-path rollback; normal exception only)")
+        except BaseException as exc:
+            print(f"RESULT: HOLD ({type(exc).__name__}); state and diagnostics preserved", file=sys.stderr)
+            raise
+
+
+if __name__ == "__main__":
+    main()
