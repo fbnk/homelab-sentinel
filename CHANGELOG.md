@@ -1,5 +1,18 @@
 # Changelog
 
+## Unreleased
+
+Candidate work for alpha.3; version metadata remains alpha.2 until an explicit release decision. Existing alpha.2 results are historical, not candidate acceptance.
+
+- Document the [extended alpha.2 two-host operational evidence](docs/alpha2-operational-validation.md) and [first-run and optional multi-host onboarding](docs/first-run-and-onboarding.md).
+- In `--send` mode, return exit 1 with a concise, sanitized diagnostic for runtime upload failures; retain exit 2 for invalid usage/configuration and exit 0 for accepted uploads.
+- Support explicit [configuration-preserving reinstall](deploy/README.md#configuration-preserving-reinstall) after a complete managed uninstall, with retained credentials and ordinary-failure rollback; never auto-start or enable units. Target-system reinstall acceptance remains open.
+- Distinguish intentionally disabled recovery monitors from unknown observations, including Worker, helper and widget handling. Wire schema remains v1; [Worker-first upgrade and rollback order](docs/recovery-monitor-disabled.md) is required because the alpha.2 Worker rejects the new enum value.
+- Add local [per-host widget accents](widget/README.md#per-host-accents) without changing health indicators, plus offline rendering/connection tests. Actual iOS/Scriptable acceptance remains open.
+- Expand offline [notification entrypoint tests](worker/README.md#offline-tests), [storage operation accounting](docs/kv-capacity.md), and [DNS/VIP semantics regressions](docs/dns-vip-semantics.md). Simulated coordinator reconstruction, local SQLite operation counts and DNS status-policy tests are not proof of Cloudflare runtime restart, billing behavior or physical failover.
+
+See the [remaining acceptance checks](docs/alpha3-acceptance.md). No release, live-candidate deployment or production-readiness claim follows from these changes.
+
 ## 0.1.0-alpha.2
 
 Optional D1 storage backend and real-world stability validation.

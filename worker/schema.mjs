@@ -66,7 +66,8 @@ function validRecovery(x, host, generated) {
     nullable(x.repository_bytes, uint) && uint(x.budget_bytes) && x.budget_bytes > 0 &&
     oneOf(x.storage_status, ["ok", "warning", "budget-exceeded", "unknown"]) &&
     oneOf(x.backup_status, ["ok", "running", "error", "unknown"]) &&
-    ["timer_status", "monitor_status"].every(k => oneOf(x[k], ["ok", "error", "unknown"])) &&
+    oneOf(x.timer_status, ["ok", "error", "unknown"]) &&
+    oneOf(x.monitor_status, ["ok", "error", "unknown", "disabled"]) &&
     ["freshness_status", "integrity_status"].every(k => oneOf(x[k], ["ok", "warning", "unknown"]));
 }
 

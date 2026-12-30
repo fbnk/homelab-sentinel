@@ -106,6 +106,45 @@ class RecoveryTests(unittest.TestCase):
         (self.path / "last-success").chmod(0o664)
         self.assertIsNone(health.recovery_observations(self.cfg, "test", NOW)["last_success"])
 
+    def test_optional_monitor_disabled_and_legacy_unknown(self):
+        current = health.recovery_defaults(self.cfg, "test")
+        self.assertEqual(current["monitor_status"], "disabled")
+        # Alpha.2 helper snapshots used unknown when the optional monitor was absent.
+        legacy = dict(current, monitor_status="unknown")
+        self.assertTrue(health.validate_observations(
+            Config("test", recovery=self.cfg), {}, {}, legacy, NOW))
+        self.assertEqual(legacy["monitor_status"], "unknown")
+
+    def test_disabled_monitor_rejected_when_monitor_is_configured(self):
+        configured = Recovery(
+            enabled=True, source_host="peer", state_directory=str(self.path),
+            backup_service="test.service", backup_timer="test.timer", budget_bytes=100,
+            monitor_service="monitor.service", monitor_timer="monitor.timer")
+        data = health.recovery_defaults(configured, "test")
+        self.assertEqual(data["monitor_status"], "unknown")
+        self.assertFalse(health.validate_observations(
+            Config("test", recovery=configured), {}, {}, dict(data, monitor_status="disabled"), NOW))
+        self.assertTrue(health.validate_observations(
+            Config("test", recovery=configured), {}, {}, data, NOW))
+
+    def test_monitor_status_uses_explicit_local_enum(self):
+        data = health.recovery_defaults(self.cfg, "test")
+        config = Config("test", recovery=self.cfg)
+        for value in ("warning", "running", "budget-exceeded", "invalid", None):
+            with self.subTest(value=value):
+                self.assertFalse(health.validate_observations(
+                    config, {}, {}, dict(data, monitor_status=value), NOW))
+        for value in ("ok", "error", "unknown", "disabled"):
+            with self.subTest(value=value):
+                self.assertTrue(health.validate_observations(
+                    config, {}, {}, dict(data, monitor_status=value), NOW))
+
+    def test_missing_required_recovery_field_is_rejected(self):
+        data = health.recovery_defaults(self.cfg, "test")
+        data.pop("backup_status")
+        self.assertFalse(health.validate_observations(
+            Config("test", recovery=self.cfg), {}, {}, data, NOW))
+
     def test_budget_boundaries(self):
         self.assertEqual([health.storage_status(n, 100) for n in (None, 79, 80, 100)],
                          ["unknown", "ok", "warning", "budget-exceeded"])
@@ -144,6 +183,66 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(self.file.stat().st_mode & 0o777, 0o644)
         self.assertEqual(list(self.path.iterdir()), [self.file])
         self.assertEqual(health.read_health_status(self.cfg, NOW+121), health.defaults(self.cfg))
+
+    @patch("sentinel.health.unit_status", return_value="ok")
+    def test_alpha2_unknown_is_not_normalized_until_helper_refresh(self, unit):
+        recovery = Recovery(enabled=True, source_host="peer", state_directory=str(self.path),
+                            backup_service="backup.service", backup_timer="backup.timer")
+        cfg = Config("test", helper_directory=str(self.path), helper_owner_uid=os.geteuid(),
+                     recovery=recovery)
+        health.write_health_status(cfg, NOW)
+        legacy = json.loads(self.file.read_text())
+        legacy["recovery"]["monitor_status"] = "unknown"
+        self.file.write_text(json.dumps(legacy))
+        _, _, observed = health.read_health_status(cfg, NOW)
+        self.assertEqual(observed["monitor_status"], "unknown")
+        health.write_health_status(cfg, NOW + 1)
+        _, _, refreshed = health.read_health_status(cfg, NOW + 1)
+        self.assertEqual(refreshed["monitor_status"], "disabled")
+
+    @patch("sentinel.health.unit_status", return_value="ok")
+    def test_stale_helper_snapshot_keeps_required_recovery_unknown(self, unit):
+        recovery = Recovery(enabled=True, source_host="peer", state_directory=str(self.path),
+                            backup_service="backup.service", backup_timer="backup.timer")
+        cfg = Config("test", helper_directory=str(self.path), helper_owner_uid=os.geteuid(),
+                     recovery=recovery)
+        health.write_health_status(cfg, NOW)
+        original = json.loads(self.file.read_text())
+        self.assertEqual(original["recovery"]["monitor_status"], "disabled")
+        original["generated_at"] = NOW - 121
+        self.file.write_text(json.dumps(original))
+        fields, targets, data = health.read_health_status(cfg, NOW)
+        self.assertEqual(data["monitor_status"], "disabled")
+        self.assertEqual(data["storage_status"], "unknown")
+        self.assertEqual(data["backup_status"], "unknown")
+        self.assertEqual(data["freshness_status"], "unknown")
+
+    def test_retained_failed_watchdog_target_after_detail_expiry(self):
+        cfg = Config(
+            "test", helper_directory=str(self.path), helper_owner_uid=os.geteuid(),
+            dns_monitor=DNSMonitor(enabled=True, watchdog_service="test.service",
+                                   watchdog_timer="test.timer", owners=("peer",)))
+        fields, targets = health.dns_defaults(cfg.dns_monitor)
+        fields["dns_ipv4"] = False
+        fields["dns_owner"] = "peer"
+        fields["dns_observed_at"] = NOW - cfg.dns_monitor.watchdog_max_age_seconds - 1
+        targets["dns_monitor"] = False
+        payload = {"schema_version": 1, "host": "test", "generated_at": NOW,
+                   "infrastructure": fields, "targets": targets, "recovery": None}
+        self.file.write_text(json.dumps(payload))
+        self.file.chmod(0o644)
+
+        actual_fields, actual_targets, _ = health.read_health_status(cfg, NOW)
+        self.assertIs(actual_targets["dns_monitor"], False)
+        self.assertIsNone(actual_fields["dns_ipv4"])
+        self.assertIsNone(actual_fields["dns_owner"])
+        self.assertIsNone(actual_fields["dns_observed_at"])
+
+    def test_stale_helper_snapshot_returns_unknown_defaults(self):
+        health.write_health_status(self.cfg, NOW)
+        expired_at = NOW + self.cfg.helper_max_age_seconds + 1
+        self.assertEqual(health.read_health_status(self.cfg, expired_at),
+                         health.defaults(self.cfg))
 
     @patch("sentinel.health.service_active", return_value=True)
     def test_invalid_snapshot(self, active):

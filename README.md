@@ -60,17 +60,19 @@ Local-only mode stops at the collector; no status leaves your host. In remote mo
 
 ## D1 validation
 
-The optional experimental D1 backend completed a 72-hour single-host deployment with 1,403 accepted heartbeats and no observed upload failures. See the [D1 validation report](docs/d1-validation.md) for measured storage consumption, test coverage and remaining limitations.
+The optional experimental D1 backend completed a 72-hour single-host deployment with 1,403 accepted heartbeats and no observed upload failures. See the [D1 validation report](docs/d1-validation.md) for measured storage consumption, test coverage and remaining limitations. The [extended alpha.2 operational report](docs/alpha2-operational-validation.md) adds two-host status-only observations, selected reboot and network-interruption recovery evidence, and the remaining limitations. These historical observations do not constitute acceptance of the unreleased candidate.
 
 ## Release scope and roadmap
 
-**Available in this alpha:** local collection, optional metrics providers and health checks, managed systemd installation and uninstall, authenticated remote snapshots with KV or experimental D1 storage, optional scheduled alerts and the Scriptable widget with offline demos.
+**Released alpha.2:** local collection, optional metrics providers and health checks, managed systemd installation and uninstall, authenticated remote snapshots with KV or experimental D1 storage, optional scheduled alerts and the Scriptable widget with offline demos.
 
-**Potential next improvements:** configuration-preserving reinstall and layout migration, more widget customization, broader Linux compatibility and expanded live validation of optional integrations and notification persistence. These are development directions, not release commitments or dates.
+**Unreleased alpha.3 candidate:** explicit retained-configuration reinstall, clearer upload failure exit codes, optional recovery-monitor disabled-state semantics, per-host widget accents, onboarding documentation and expanded offline tests for notifications, storage and DNS/VIP behavior. See [Unreleased changes](CHANGELOG.md#unreleased) and the [remaining acceptance checks](docs/alpha3-acceptance.md). Version metadata remains alpha.2 until a separate release decision; offline evidence is not a production-readiness guarantee.
+
+**Still separate work:** layout migration, crash-durable rollback, broader Linux compatibility and expanded live validation of optional integrations and notification persistence. These are development directions, not release commitments or dates.
 
 ### Quick start
 
-Start with a [local-only dry run](#run). No cloud account, Docker or second host is needed. See the [installation guide](deploy/README.md) for managed systemd setup, then optionally configure the [remote status API](worker/README.md) and [iOS widget](widget/README.md). You can also try the widget demos without a server.
+Start with the [first-run and onboarding guide](docs/first-run-and-onboarding.md) or a [local-only dry run](#run). No cloud account, Docker or second host is needed. See the [installation guide](deploy/README.md) for managed systemd setup, then optionally configure the [remote status API](worker/README.md) and [iOS widget](widget/README.md). You can also try the widget demos without a server.
 
 ### Run
 
@@ -148,4 +150,6 @@ Founded and maintained by [fbnk](https://github.com/fbnk). Development is AI-ass
 
 ### Alpha limitations
 
-Complete state/layout migration tooling, automatic reinstall with retained configuration, crash-durable rollback, adding helper units to an existing installation, and additional independent security testing. The experimental D1 status-only backend completed a 72-hour single-host Linux deployment with 1,403 accepted heartbeats and no observed upload failures. Live single-host iOS widgets were validated, including a fresh snapshot observed on the home screen. Refresh scheduling remains controlled by iOS. Long-duration notification deduplication, runtime restart persistence, D1-backed live notifications, controlled network interruption and restart tests, and multi-host live widget rendering remain to be verified. Recovery monitoring cannot yet distinguish disabled optional checks from missing observations; an active incident may remain open until all recovery fields report OK. Do not deploy in place of an existing collector. See [the security review](docs/alpha-security-review.md) for residual risks and [release notes](CHANGELOG.md) for the scope of this alpha.
+State/layout migration, adding helper units to an existing installation, and crash-durable rollback remain unsupported. The unreleased explicit reinstall requires a fully uninstalled managed layout and separate target-system acceptance. Optional recovery observations remain conservative; the new `monitor_status: disabled` value is neutral only for an intentionally unconfigured monitor. Follow the [compatibility and rollout order](docs/recovery-monitor-disabled.md) before mixing versions.
+
+The released alpha.2 status-only D1 evidence includes a 72-hour single-host run and the [extended two-host operational observations](docs/alpha2-operational-validation.md), including selected reboot and network interruption recovery. These observations do not establish general crash recovery, Cloudflare coordinator restart persistence, live D1-backed notifications, real DNS/VIP failover, or comprehensive iOS widget acceptance. The released single-host iOS widget rendered a fresh home-screen snapshot; iOS still controls refresh scheduling. See the [candidate acceptance checks](docs/alpha3-acceptance.md), the [security review](docs/alpha-security-review.md) and [release notes](CHANGELOG.md). Do not deploy in place of an existing collector or rely on this alpha as the sole source of critical alerts.
