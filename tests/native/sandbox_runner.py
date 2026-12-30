@@ -18,13 +18,17 @@ import time
 RUNNER_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-runner")
 if Path(__file__).resolve().parent != RUNNER_STAGE or os.geteuid() != 0:
     raise SystemExit("Use the unprivileged tests/native/bootstrap.sh launcher; refusing direct execution")
+if (os.environ.get("SENTINEL_NATIVE_STAGE_VERIFIED") != "1"
+        or "SENTINEL_NATIVE_LOCK_FD" not in os.environ
+        or os.geteuid() != 0):
+    raise SystemExit("Root stager attestation is missing; refusing runner import")
 sys.path.insert(0, str(RUNNER_STAGE))
 
 from common import (
-    APP, ETC, STAGE, SafetyError, assert_initially_clean, assert_file, assert_not_mountpoint,
+    APP, ETC, STAGE, SafetyError, assert_initially_clean, assert_file, safe_read_regular, assert_not_mountpoint,
     configure_synthetic_upload, host_guard, load_installer, remove_generated_tree,
     remove_retained_config, retained_snapshot, systemctl, show, uninstall_managed,
-    validate_peer_payload, verify_staged_sources, write_safe_diagnostic,
+    UploadHelperSequence, tcp_nonce_gate, validate_peer_payload, verify_staged_sources, write_safe_diagnostic,
 )
 
 PROBE_DIR = Path("/opt/sentinel-alpha3-native-probe")
@@ -213,9 +217,11 @@ if role == "upload":
     if a.tcp_port is None:
         raise RuntimeError("upload loopback control missing")
     with socket.create_connection(("127.0.0.1", a.tcp_port), timeout=20) as conn:
-        conn.sendall((a.nonce + "\n").encode())
-        if conn.recv(256) != ("GO " + a.nonce + "\n").encode():
+        stream = conn.makefile("rwb", buffering=0)
+        stream.write((a.nonce + "\n").encode())
+        if stream.readline(128) != ("GO " + a.nonce + "\n").encode():
             raise RuntimeError("upload TCP nonce acknowledgement mismatch")
+        stream.close()
     checks.append("upload_loopback_tcp_positive")
     report("final")
 else:
@@ -273,14 +279,27 @@ def create_probe():
     os.chmod(RECOVERY_DIR, 0o755)
     pi, di = os.lstat(PROBE), os.lstat(PROBE_DIR)
     ri = os.lstat(RECOVERY_DIR)
-    return ((pi.st_dev, pi.st_ino, pi.st_uid, pi.st_gid, stat.S_IMODE(pi.st_mode), pi.st_nlink, PROBE.read_bytes()),
+    return ((pi.st_dev, pi.st_ino, pi.st_uid, pi.st_gid, stat.S_IMODE(pi.st_mode), pi.st_nlink,
+                     safe_read_regular(PROBE, expected_info=pi, max_bytes=65536)),
             (di.st_dev, di.st_ino, di.st_uid, di.st_gid, stat.S_IMODE(di.st_mode), di.st_nlink),
             (ri.st_dev, ri.st_ino, ri.st_uid, ri.st_gid, stat.S_IMODE(ri.st_mode), ri.st_nlink))
 
 
-def enable_synthetic_helper():
+def enable_synthetic_helper(expected_original):
     cfg = ETC / "agent.toml"
-    original = cfg.read_bytes()
+    assert_not_mountpoint(ETC)
+    assert_not_mountpoint(cfg)
+    parent_info = os.lstat(ETC)
+    original_info = os.lstat(cfg)
+    if (not stat.S_ISDIR(parent_info.st_mode) or parent_info.st_uid != 0
+            or parent_info.st_gid != 0 or stat.S_IMODE(parent_info.st_mode) != 0o755
+            or not stat.S_ISREG(original_info.st_mode) or original_info.st_uid != 0
+            or original_info.st_gid != 0 or original_info.st_nlink != 1
+            or stat.S_IMODE(original_info.st_mode) != 0o644):
+        raise SafetyError("Synthetic helper config source identity mismatch")
+    original = safe_read_regular(cfg, expected_info=original_info, max_bytes=65536)
+    if original != expected_original:
+        raise SafetyError("Synthetic helper config source bytes changed")
     extra = (
         '\n[recovery]\n'
         'enabled = true\n'
@@ -289,12 +308,39 @@ def enable_synthetic_helper():
         'backup_service = "sentinel-acceptance-backup.service"\n'
         'backup_timer = "sentinel-acceptance-backup.timer"\n'
     ).encode("ascii")
-    fd = os.open(cfg, os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0))
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(original + extra)
-        stream.flush()
-        os.fsync(stream.fileno())
-        os.fchmod(stream.fileno(), 0o644)
+    temporary = ETC / (".agent.toml.native-acceptance-" + secrets.token_hex(12))
+    replacement_bytes = original + extra
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    temp_identity = None
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(replacement_bytes)
+            stream.flush()
+            os.fsync(stream.fileno())
+            os.fchmod(stream.fileno(), 0o644)
+        temp_info = os.lstat(temporary)
+        temp_identity = (temp_info.st_dev, temp_info.st_ino, temp_info.st_uid,
+                         temp_info.st_gid, temp_info.st_nlink, stat.S_IMODE(temp_info.st_mode))
+        if (not stat.S_ISREG(temp_info.st_mode) or temp_identity[2:] != (0, 0, 1, 0o644)
+                or safe_read_regular(temporary, expected_info=temp_info, max_bytes=65536) != replacement_bytes):
+            raise SafetyError("Synthetic helper temporary config identity mismatch")
+        current_parent = os.lstat(ETC)
+        current_source = os.lstat(cfg)
+        if ((current_parent.st_dev, current_parent.st_ino) != (parent_info.st_dev, parent_info.st_ino)
+                or (current_source.st_dev, current_source.st_ino) != (original_info.st_dev, original_info.st_ino)
+                or safe_read_regular(cfg, expected_info=current_source, max_bytes=65536) != original):
+            raise SafetyError("Synthetic helper config changed before atomic replacement")
+        os.replace(temporary, cfg)
+        assert_file(cfg, replacement_bytes, 0o644)
+    except BaseException:
+        if temp_identity is not None and os.path.lexists(temporary):
+            ti = os.lstat(temporary)
+            current_identity = (ti.st_dev, ti.st_ino, ti.st_uid, ti.st_gid,
+                                ti.st_nlink, stat.S_IMODE(ti.st_mode))
+            if (stat.S_ISREG(ti.st_mode) and current_identity == temp_identity
+                    and safe_read_regular(temporary, expected_info=ti, max_bytes=65536) == replacement_bytes):
+                os.unlink(temporary)
+        raise
 
 
 def create_canary():
@@ -333,14 +379,18 @@ def create_host_tmp_canary():
     os.chmod(path, 0o644)
     info = os.lstat(path)
     return path, (info.st_dev, info.st_ino, info.st_uid, info.st_gid,
-                  stat.S_IMODE(info.st_mode), info.st_nlink, path.read_bytes())
+                  stat.S_IMODE(info.st_mode), info.st_nlink, safe_read_regular(path, expected_info=info, max_bytes=256))
 
 
 def assert_host_tmp_control(record):
     path, expected = record
+    assert_not_mountpoint(path)
     info = os.lstat(path)
-    actual = (info.st_dev, info.st_ino, info.st_uid, info.st_gid,
-              stat.S_IMODE(info.st_mode), info.st_nlink, path.read_bytes())
+    metadata = (info.st_dev, info.st_ino, info.st_uid, info.st_gid,
+                stat.S_IMODE(info.st_mode), info.st_nlink)
+    if not stat.S_ISREG(info.st_mode) or metadata != expected[:6]:
+        raise SafetyError("Host PrivateTmp positive control identity changed")
+    actual = metadata + (safe_read_regular(path, expected_info=info, max_bytes=256),)
     if actual != expected:
         raise SafetyError("Host PrivateTmp positive control is absent or changed")
 
@@ -388,6 +438,16 @@ def remove_result_socket(server, path, snapshot):
     os.unlink(path)
 
 
+def result_listener_pair():
+    first = result_listener()
+    try:
+        second = result_listener()
+    except BaseException:
+        remove_result_socket(*first)
+        raise
+    return first, second
+
+
 def install_override(unit, role, nonce, args):
     directory = Path("/run/systemd/system") / (unit + ".d")
     if os.path.lexists(directory):
@@ -408,12 +468,6 @@ def install_override(unit, role, nonce, args):
     os.chmod(path, 0o644)
     return path, (os.lstat(directory).st_dev, os.lstat(directory).st_ino,
                   os.lstat(path).st_dev, os.lstat(path).st_ino, path.read_bytes()), command
-
-
-def proc_effective_gid(pid):
-    status = Path(f"/proc/{pid}/status").read_text()
-    gid_line = next(line for line in status.splitlines() if line.startswith("Gid:"))
-    return int(gid_line.split()[1])
 
 
 def current_invocation(unit):
@@ -442,7 +496,7 @@ def wait_live_invocation(unit, timeout=75):
 def proc_identity(pid):
     status = Path(f"/proc/{pid}/status").read_text()
     uid_line = next(line for line in status.splitlines() if line.startswith("Uid:"))
-    uid = int(uid_line.split()[1])
+    uid = int(uid_line.split()[2])
     cgroup_line = next((line for line in Path(f"/proc/{pid}/cgroup").read_text().splitlines()
                         if line.startswith("0::")), None)
     if cgroup_line is None:
@@ -452,6 +506,12 @@ def proc_identity(pid):
     invocation = next((item.split(b"=", 1)[1].decode() for item in environ
                        if item.startswith(b"INVOCATION_ID=")), "")
     return uid, cgroup, invocation
+
+
+def proc_effective_gid(pid):
+    status = Path(f"/proc/{pid}/status").read_text()
+    gid_line = next(line for line in status.splitlines() if line.startswith("Gid:"))
+    return int(gid_line.split()[2])
 
 
 def authenticate_report(server, unit, role, nonce, phase, expected_checks, expected_pid=None, expected_invocation=None):
@@ -518,12 +578,18 @@ def wait_inactive_success(unit, pid, invocation, timeout=80):
 
 
 def stop_own_invocation(unit, pid, invocation):
-    if show(unit, "MainPID") == str(pid) and show(unit, "InvocationID") == invocation:
+    current_pid = show(unit, "MainPID")
+    current_invocation = show(unit, "InvocationID")
+    state = show(unit, "ActiveState")
+    if current_invocation == invocation and current_pid == "0" and state == "inactive":
+        return False
+    if current_pid == str(pid) and current_invocation == invocation and state in ("activating", "active"):
         systemctl("stop", unit, timeout=10)
-        if show(unit, "MainPID") not in ("0", str(pid)):
+        if (show(unit, "MainPID") != "0" or show(unit, "InvocationID") != invocation
+                or show(unit, "ActiveState") != "inactive"):
             raise SafetyError("Could not stop the exact started probe invocation")
-    else:
-        raise SafetyError("Refusing to stop a unit whose invocation identity changed")
+        return True
+    raise SafetyError("Refusing to stop a unit whose invocation identity changed")
 
 
 def assert_timer_baseline(installer):
@@ -568,33 +634,38 @@ def assert_credential_host_control(token):
     si = os.lstat(source)
     if (not stat.S_ISREG(si.st_mode) or si.st_uid != 0 or si.st_gid != 0
             or si.st_nlink != 1 or stat.S_IMODE(si.st_mode) != 0o600
-            or source.read_bytes() != token):
+            or safe_read_regular(source, expected_info=si, max_bytes=128) != token):
         raise SafetyError("Upload source credential host control failed")
     loaded = Path("/run/credentials/homelab-sentinel-oss.service/write_token")
     assert_not_mountpoint(loaded)
     li = os.lstat(loaded)
     if (not stat.S_ISREG(li.st_mode) or li.st_uid != 0 or li.st_gid != 0
             or li.st_nlink != 1 or stat.S_IMODE(li.st_mode) != 0o440
-            or "system.posix_acl_access" not in os.listxattr(loaded)
-            or loaded.read_bytes() != token):
+            or "system.posix_acl_access" not in os.listxattr(loaded, follow_symlinks=False)
+            or safe_read_regular(loaded, expected_info=li, max_bytes=128) != token):
         raise SafetyError("Loaded systemd credential host control failed")
 
 
 def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inode, token,
                            collector_baseline, helper_baseline):
     host_tmp, host_tmp_snapshot = host_tmp_record
-    server, socket_path, socket_snapshot = result_listener()
+    upload_listener, helper_listener = result_listener_pair()
+    upload_server, upload_socket_path, upload_socket_snapshot = upload_listener
+    helper_server, helper_socket_path, helper_socket_snapshot = helper_listener
     tcp = None
     port = None
     nonce = secrets.token_hex(24)
     common_args = ["--canary", str(canary), "--host-tmp-canary", str(host_tmp),
-                   "--host-net-inode", str(host_inode), "--result-socket", str(socket_path)]
+                   "--host-net-inode", str(host_inode)]
+    upload_args = common_args + ["--result-socket", str(upload_socket_path)]
+    helper_args = common_args + ["--result-socket", str(helper_socket_path)]
     collector_override = collector_snapshot = collector_argv = None
     helper_override = helper_snapshot = helper_argv = None
     helper_nonce = secrets.token_hex(24)
     upload_conn = helper_conn = None
     upload_pid = upload_invocation = None
     helper_pid = helper_invocation = None
+    sequence = UploadHelperSequence()
     deadline = time.monotonic() + 80
     def remaining():
         value = deadline - time.monotonic()
@@ -607,12 +678,11 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
         tcp.bind(("127.0.0.1", 0))
         tcp.listen(1)
         tcp.settimeout(remaining())
-        server.settimeout(remaining())
         port = tcp.getsockname()[1]
         collector_override, collector_snapshot, collector_argv = install_override(
-            unit, "upload", nonce, common_args + ["--tcp-port", str(port)])
+            unit, "upload", nonce, upload_args + ["--tcp-port", str(port)])
         helper_override, helper_snapshot, helper_argv = install_override(
-            helper_unit, "helper-upload", helper_nonce, common_args)
+            helper_unit, "helper-upload", helper_nonce, helper_args)
         systemctl("daemon-reload")
         assert_override_only(unit, collector_baseline, collector_override)
         assert_override_only(helper_unit, helper_baseline, helper_override)
@@ -621,25 +691,18 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
         assert_host_tmp_control(host_tmp_record)
         systemctl("start", "--no-block", unit)
         upload_pid, upload_invocation, upload_cgroup = wait_live_invocation(unit, timeout=min(75, remaining()))
-        server.settimeout(remaining())
+        upload_server.settimeout(remaining())
         upload_conn, ready, _, _, _ = authenticate_report(
-            server, unit, "upload", nonce, "ready",
+            upload_server, unit, "upload", nonce, "ready",
             EXPECTED["upload"] - {"upload_loopback_tcp_positive"},
             upload_pid, upload_invocation)
+        sequence.advance("upload-ready")
         send_ack(upload_conn, nonce, token.decode("ascii").strip())
         upload_conn.close()
         upload_conn = None
 
-        tcp.settimeout(remaining())
-        tcp_conn, _ = tcp.accept()
-        with tcp_conn:
-            tcp_conn.settimeout(min(5, remaining()))
-            tcp_stream = tcp_conn.makefile("rwb", buffering=0)
-            line = tcp_stream.readline(128)
-            if line != (nonce + "\n").encode():
-                raise SafetyError("Upload TCP nonce did not match this invocation")
-            tcp_stream.write(("GO " + nonce + "\n").encode())
-            tcp_stream.close()
+        tcp_nonce_gate(tcp, nonce, timeout=min(5, remaining()))
+        sequence.advance("tcp-go")
 
         # The same upload collector must still be alive, in the same cgroup
         # and invocation, after the successful credential read.
@@ -649,43 +712,64 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
         assert_credential_host_control(token)
         systemctl("start", "--no-block", helper_unit, timeout=5)
         helper_pid, helper_invocation, _ = wait_live_invocation(helper_unit, timeout=min(75, remaining()))
-        server.settimeout(remaining())
+        helper_server.settimeout(remaining())
         helper_conn, helper_report, _, _, _ = authenticate_report(
-            server, helper_unit, "helper-upload", helper_nonce, "final",
+            helper_server, helper_unit, "helper-upload", helper_nonce, "final",
             EXPECTED["helper-upload"], helper_pid, helper_invocation)
+        sequence.advance("helper-final")
         send_ack(helper_conn, helper_nonce)
         helper_conn.close()
         helper_conn = None
         wait_inactive_success(helper_unit, helper_pid, helper_invocation, timeout=min(75, remaining()))
+        sequence.advance("helper-inactive")
         assert_credential_host_control(token)
         assert_host_tmp_control(host_tmp_record)
         if current_invocation(unit) != (upload_pid, upload_invocation, upload_cgroup):
             raise SafetyError("Upload collector invocation changed during helper denial probe")
-        server.settimeout(remaining())
+        upload_server.settimeout(remaining())
         final = authenticate_report(
-            server, unit, "upload", nonce, "final", EXPECTED["upload"],
+            upload_server, unit, "upload", nonce, "final", EXPECTED["upload"],
             upload_pid, upload_invocation)
         final_conn = final[0]
+        sequence.advance("upload-final")
         send_ack(final_conn, nonce)
         final_conn.close()
-        upload_conn.close()
-        upload_conn = None
         wait_inactive_success(unit, upload_pid, upload_invocation, timeout=min(75, remaining()))
+        sequence.advance("upload-inactive")
+        sequence.complete()
         return (collector_override, collector_snapshot), (helper_override, helper_snapshot)
     except BaseException:
         if helper_conn is not None:
             helper_conn.close()
         if upload_conn is not None:
             upload_conn.close()
-        if helper_pid is not None and helper_invocation is not None:
-            stop_own_invocation(helper_unit, helper_pid, helper_invocation)
-        if upload_pid is not None and upload_invocation is not None:
-            stop_own_invocation(unit, upload_pid, upload_invocation)
+        stop_errors = []
+        for target_unit, target_pid, target_invocation in (
+            (helper_unit, helper_pid, helper_invocation),
+            (unit, upload_pid, upload_invocation),
+        ):
+            if target_pid is not None and target_invocation is not None:
+                try:
+                    stop_own_invocation(target_unit, target_pid, target_invocation)
+                except SafetyError:
+                    stop_errors.append(target_unit)
+        if stop_errors:
+            raise SafetyError("One or more owned probe invocations could not be safely stopped; evidence preserved")
         raise
     finally:
         if tcp is not None:
             tcp.close()
-        remove_result_socket(server, socket_path, socket_snapshot)
+        socket_errors = []
+        for server_obj, socket_path_obj, socket_snapshot_obj in (
+            (upload_server, upload_socket_path, upload_socket_snapshot),
+            (helper_server, helper_socket_path, helper_socket_snapshot),
+        ):
+            try:
+                remove_result_socket(server_obj, socket_path_obj, socket_snapshot_obj)
+            except BaseException:
+                socket_errors.append(socket_path_obj.name)
+        if socket_errors:
+            raise SafetyError("One or more owned result sockets could not be safely removed")
 
 
 def remove_overrides(records, baselines):
@@ -696,9 +780,15 @@ def remove_overrides(records, baselines):
         assert_not_mountpoint(path)
         di = os.lstat(directory)
         fi = os.lstat(path)
-        current = (di.st_dev, di.st_ino, fi.st_dev, fi.st_ino, path.read_bytes())
-        if current != snapshot or di.st_uid != 0 or di.st_gid != 0 or stat.S_IMODE(di.st_mode) != 0o755 or fi.st_uid != 0 or fi.st_gid != 0 or stat.S_IMODE(fi.st_mode) != 0o644 or fi.st_nlink != 1:
-            raise SafetyError("Runtime probe override changed; preserving evidence")
+        if ((di.st_dev, di.st_ino, fi.st_dev, fi.st_ino) != snapshot[:4]
+                or not stat.S_ISDIR(di.st_mode) or di.st_uid != 0 or di.st_gid != 0
+                or stat.S_IMODE(di.st_mode) != 0o755 or not stat.S_ISREG(fi.st_mode)
+                or fi.st_uid != 0 or fi.st_gid != 0 or stat.S_IMODE(fi.st_mode) != 0o644
+                or fi.st_nlink != 1):
+            raise SafetyError("Runtime probe override identity changed; preserving evidence")
+        current_bytes = safe_read_regular(path, expected_info=fi, max_bytes=65536)
+        if current_bytes != snapshot[4]:
+            raise SafetyError("Runtime probe override bytes changed; preserving evidence")
         if set(directory.iterdir()) != {path}:
             raise SafetyError("Runtime probe drop-in directory has unexpected entries")
     for path, _ in records:
@@ -715,29 +805,43 @@ def cleanup_probe(canary_record, host_tmp_record, probe_snapshot, recovery_snaps
     assert_not_mountpoint(canary_dir)
     assert_not_mountpoint(canary)
     info = os.lstat(canary)
-    current = (info.st_dev, info.st_ino, info.st_uid, info.st_gid,
-               stat.S_IMODE(info.st_mode), info.st_nlink, canary.read_bytes())
     di = os.lstat(canary_dir)
+    current_meta = (info.st_dev, info.st_ino, info.st_uid, info.st_gid,
+                    stat.S_IMODE(info.st_mode), info.st_nlink)
     current_dir = (di.st_dev, di.st_ino, di.st_uid, di.st_gid,
                    stat.S_IMODE(di.st_mode), di.st_nlink)
-    if current != file_snapshot or current_dir != dir_snapshot or set(canary_dir.iterdir()) != {canary}:
+    if (not stat.S_ISREG(info.st_mode) or not stat.S_ISDIR(di.st_mode)
+            or current_meta != file_snapshot[:6] or current_dir != dir_snapshot
+            or set(canary_dir.iterdir()) != {canary}):
+        raise SafetyError("Protected canary identity changed; preserving evidence")
+    current = current_meta + (safe_read_regular(canary, expected_info=info, max_bytes=256),)
+    if current != file_snapshot:
         raise SafetyError("Protected canary changed; preserving evidence")
     tmp_path, tmp_snapshot = host_tmp_record
     assert_not_mountpoint(tmp_path)
     ti = os.lstat(tmp_path)
-    current_tmp = (ti.st_dev, ti.st_ino, ti.st_uid, ti.st_gid,
-                   stat.S_IMODE(ti.st_mode), ti.st_nlink, tmp_path.read_bytes())
+    current_tmp_meta = (ti.st_dev, ti.st_ino, ti.st_uid, ti.st_gid,
+                        stat.S_IMODE(ti.st_mode), ti.st_nlink)
+    if not stat.S_ISREG(ti.st_mode) or current_tmp_meta != tmp_snapshot[:6]:
+        raise SafetyError("Host PrivateTmp canary identity changed; preserving evidence")
+    current_tmp = current_tmp_meta + (safe_read_regular(tmp_path, expected_info=ti, max_bytes=256),)
     if current_tmp != tmp_snapshot:
         raise SafetyError("Host PrivateTmp canary changed; preserving evidence")
     for path in (PROBE, PROBE_DIR, RECOVERY_DIR):
         assert_not_mountpoint(path)
     pi = os.lstat(PROBE)
     di = os.lstat(PROBE_DIR)
-    current_probe = (pi.st_dev, pi.st_ino, pi.st_uid, pi.st_gid,
-                     stat.S_IMODE(pi.st_mode), pi.st_nlink, PROBE.read_bytes())
+    current_probe_meta = (pi.st_dev, pi.st_ino, pi.st_uid, pi.st_gid,
+                          stat.S_IMODE(pi.st_mode), pi.st_nlink)
     current_probe_dir = (di.st_dev, di.st_ino, di.st_uid, di.st_gid,
                          stat.S_IMODE(di.st_mode), di.st_nlink)
-    if current_probe != probe_snapshot[0] or current_probe_dir != probe_snapshot[1] or set(PROBE_DIR.iterdir()) != {PROBE}:
+    if (not stat.S_ISREG(pi.st_mode) or not stat.S_ISDIR(di.st_mode)
+            or current_probe_meta != probe_snapshot[0][:6]
+            or current_probe_dir != probe_snapshot[1]
+            or set(PROBE_DIR.iterdir()) != {PROBE}):
+        raise SafetyError("Probe payload identity changed; preserving evidence")
+    current_probe = current_probe_meta + (safe_read_regular(PROBE, expected_info=pi, max_bytes=65536),)
+    if current_probe != probe_snapshot[0]:
         raise SafetyError("Probe payload tree changed; preserving evidence")
     ri = os.lstat(RECOVERY_DIR)
     current_recovery = (ri.st_dev, ri.st_ino, ri.st_uid, ri.st_gid,
@@ -756,12 +860,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--confirm-disposable-test01", action="store_true")
     args = parser.parse_args()
-    host_guard(args.confirm_disposable_test01)
-    verify_staged_sources(Path(__file__))
-    installer = load_installer(STAGE)
+    guarded = False
     overrides = []
     baselines = {}
     try:
+        host_guard(args.confirm_disposable_test01)
+        guarded = True
+        verify_staged_sources(Path(__file__))
+        installer = load_installer(STAGE)
         assert_initially_clean(installer)
         host_network_controls()
         probe_snapshot = create_probe()
@@ -779,7 +885,7 @@ def main():
         installer.check_stopped_units(local_files)
         assert_timer_baseline(installer)
         assert_local_source_absent(installer, local_files)
-        enable_synthetic_helper()
+        enable_synthetic_helper(local_files[ETC / "agent.toml"])
         local_retained = retained_snapshot()
         collector, helper = installer.SERVICE, installer.HELPER_SERVICE
         baselines[collector] = unit_properties(collector)
@@ -820,9 +926,10 @@ def main():
         installer.check_stopped_units(upload_files)
         assert_timer_baseline(installer)
         token = configure_synthetic_upload(installer)
-        enable_synthetic_helper()
+        upload_config_expected = installer.upload_config("acceptance-01", "https://acceptance.invalid")
+        enable_synthetic_helper(upload_config_expected)
         upload_retained = retained_snapshot()
-        installer.check_stopped_units(installer.verified_inventory((APP / installer.MANIFEST_NAME).read_bytes()))
+        installer.check_stopped_units(installer.verified_inventory(safe_read_regular(APP / installer.MANIFEST_NAME, max_bytes=1024 * 1024)))
         baselines[collector] = unit_properties(collector)
         baselines[helper] = unit_properties(helper)
         upload_records = start_upload_and_probe(
@@ -843,10 +950,11 @@ def main():
         print("RESULT: PASS (active native probes of installed-unit policy)")
         return 0
     except BaseException as exc:
-        try:
-            write_safe_diagnostic("sandbox", exc)
-        except OSError:
-            pass
+        if guarded:
+            try:
+                write_safe_diagnostic("sandbox", exc)
+            except OSError:
+                pass
         print(f"RESULT: HOLD (failure class {type(exc).__name__}); state and evidence preserved", file=sys.stderr)
         return 1
 

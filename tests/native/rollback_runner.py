@@ -11,24 +11,28 @@ import sys
 RUNNER_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-runner")
 if Path(__file__).resolve().parent != RUNNER_STAGE or os.geteuid() != 0:
     raise SystemExit("Use the unprivileged tests/native/bootstrap.sh launcher; refusing direct execution")
+if (os.environ.get("SENTINEL_NATIVE_STAGE_VERIFIED") != "1"
+        or "SENTINEL_NATIVE_LOCK_FD" not in os.environ
+        or os.geteuid() != 0):
+    raise SystemExit("Root stager attestation is missing; refusing runner import")
 sys.path.insert(0, str(RUNNER_STAGE))
 
 from common import (
     APP, ETC, STAGE, UNITS, InjectedFailure, SafetyError,
     assert_absent, assert_file, assert_initially_clean, assert_uninstalled,
     configure_synthetic_upload, host_guard, load_installer, remove_generated_tree,
-    assert_not_mountpoint, compare_retained_snapshot, remove_retained_config, retained_snapshot, verify_staged_sources, write_safe_diagnostic,
+    assert_not_mountpoint, compare_retained_snapshot, remove_retained_config, retained_snapshot, safe_read_regular, validate_operator_fixture_snapshot, verify_staged_sources, write_safe_diagnostic,
 )
 
 
-def managed_snapshot(files):
+def managed_snapshot(files, *, allow_operator_fixture=False):
     expected_paths = set(files)
     for path, expected in files.items():
         assert_not_mountpoint(path)
         info = os.lstat(path)
         if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or info.st_nlink != 1:
             raise SafetyError("Managed file identity mismatch")
-        if stat.S_IMODE(info.st_mode) != 0o644 or path.read_bytes() != expected:
+        if stat.S_IMODE(info.st_mode) != 0o644 or safe_read_regular(path, expected_info=info, max_bytes=max(len(expected), 1)) != expected:
             raise SafetyError("Managed file content or mode mismatch")
     package = APP / "sentinel"
     for directory in (APP, package):
@@ -48,6 +52,16 @@ def managed_snapshot(files):
         expected_etc = {ETC / "agent.toml"}
         if UNITS / "homelab-sentinel-oss.service.d" / "10-upload.conf" in expected_paths:
             expected_etc.add(ETC / "write-token")
+        fixture_dir = ETC / "operator-fixture"
+        fixture_note = fixture_dir / "note"
+        if allow_operator_fixture:
+            expected_etc.add(fixture_dir)
+            fixture_info = os.lstat(fixture_dir)
+            if (not stat.S_ISDIR(fixture_info.st_mode) or fixture_info.st_uid != 0
+                    or fixture_info.st_gid != 0 or stat.S_IMODE(fixture_info.st_mode) != 0o700
+                    or set(fixture_dir.iterdir()) != {fixture_note}):
+                raise SafetyError("Retained operator fixture directory mismatch")
+            assert_file(fixture_note, b"synthetic retained operator data\n", 0o600)
         if set(ETC.iterdir()) != expected_etc:
             raise SafetyError("Configuration directory inventory mismatch")
         assert_not_mountpoint(ETC / "agent.toml")
@@ -117,6 +131,16 @@ def rollback_fresh(installer):
     assert_absent((ETC,))
 
 
+def validate_upload_retained_snapshot(snapshot):
+    if set(snapshot) != {".", "agent.toml"}:
+        raise SafetyError("Upload pre-change retained inventory is not exact")
+    root, config = snapshot["."], snapshot["agent.toml"]
+    if root[0] != "dir" or root[2:5] != (0, 0, 0o755):
+        raise SafetyError("Upload pre-change configuration root identity mismatch")
+    if config[0] != "file" or config[2:5] != (0, 0, 0o644) or config[7] != 1:
+        raise SafetyError("Upload pre-change configuration file identity mismatch")
+
+
 def rollback_upload(installer):
     installer.preflight(True, source=STAGE)
     files = installer.plan("acceptance-01", source=STAGE, with_helper=True)
@@ -124,7 +148,8 @@ def rollback_upload(installer):
     installer.check_stopped_units(files)
     installer.upload_preflight("acceptance-01")
     retained_before = retained_snapshot()
-    old = (ETC / "agent.toml").read_bytes()
+    validate_upload_retained_snapshot(retained_before)
+    old = safe_read_regular(ETC / "agent.toml", max_bytes=65536)
     new = installer.upload_config("acceptance-01", "https://acceptance.invalid")
     token = installer.token_bytes("0" * 64)
     dropin = installer.source_bytes(STAGE / "deploy/systemd/upload.conf.example")
@@ -174,23 +199,26 @@ def rollback_reinstall(installer):
     fixture = fixture_dir / "note"
     fd = os.open(fixture, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as stream:
-        stream.write(b"synthetic retained operator data\n")
+        stream.write(b"synthetic retained operator data\\n")
         stream.flush()
         os.fsync(stream.fileno())
 
+    # Capture and validate the complete retained tree before uninstall or
+    # the injected reinstall failure. This is the sole cleanup authority.
+    before = retained_snapshot()
+    validate_operator_fixture_snapshot(before)
     raw, old_inventory = installer.uninstall_preflight("acceptance-01")
     installer.uninstall_installation(raw, old_inventory)
     assert_uninstalled(installer)
-    before = retained_snapshot()
+    compare_retained_snapshot(before, retained_snapshot())
     reinstall_files = installer.reinstall_plan(
         "acceptance-01", with_helper=True, with_upload=True, source=STAGE,
     )
 
     def verify():
-        managed_snapshot(reinstall_files)
+        managed_snapshot(reinstall_files, allow_operator_fixture=True)
         installer.check_stopped_units(reinstall_files, runner=installer.run)
-        if retained_snapshot() != before:
-            raise SafetyError("Retained configuration changed before injected failure")
+        compare_retained_snapshot(before, retained_snapshot())
 
     injector = PostReloadInjector(installer, "reinstall-post-reload", verify)
     expect_injected(
@@ -201,29 +229,22 @@ def rollback_reinstall(installer):
         injector, "reinstall-post-reload",
     )
     assert_uninstalled(installer)
-    if retained_snapshot() != before:
-        raise SafetyError("Reinstall rollback changed retained files or metadata")
-    fixture_expected = before["operator-fixture/note"]
-    fixture_info = os.lstat(fixture)
-    if ("file", fixture.read_bytes(), fixture_info.st_uid, fixture_info.st_gid,
-            stat.S_IMODE(fixture_info.st_mode), fixture_info.st_dev, fixture_info.st_ino,
-            fixture_info.st_nlink) != fixture_expected:
-        raise SafetyError("Synthetic retained fixture changed; preserving evidence")
-    cleanup_expected = {key: value for key, value in before.items()
-                        if key not in ("operator-fixture", "operator-fixture/note")}
-    os.unlink(fixture)
-    os.rmdir(fixture_dir)
-    remove_retained_config(cleanup_expected)
+    compare_retained_snapshot(before, retained_snapshot())
+    # One validated snapshot governs deletion of every retained object,
+    # including the operator fixture and its parent directory.
+    remove_retained_config(before)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--confirm-disposable-test01", action="store_true")
     args = parser.parse_args()
-    host_guard(args.confirm_disposable_test01)
-    verify_staged_sources(Path(__file__))
-    installer = load_installer(STAGE)
+    guarded = False
     try:
+        host_guard(args.confirm_disposable_test01)
+        guarded = True
+        verify_staged_sources(Path(__file__))
+        installer = load_installer(STAGE)
         assert_initially_clean(installer)
         print("HOST GUARD: PASS (test01)")
         print("PINNED RUNTIME: PASS (6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9)")
@@ -239,10 +260,11 @@ def main():
         print("CLEANUP: PASS")
         print("RESULT: PASS (native managed-path rollback; normal exception only)")
     except BaseException as exc:
-        try:
-            write_safe_diagnostic("rollback", exc)
-        except OSError:
-            pass
+        if guarded:
+            try:
+                write_safe_diagnostic("rollback", exc)
+            except OSError:
+                pass
         print(f"RESULT: HOLD (failure class {type(exc).__name__}); state and evidence preserved", file=sys.stderr)
         return 1
     return 0

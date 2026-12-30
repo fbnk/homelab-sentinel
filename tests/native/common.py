@@ -16,7 +16,7 @@ HOST = "test01"
 TEST_HOST = "acceptance-01"
 STAGE = Path("/opt/sentinel-alpha3-native-acceptance-source")
 RUNNER_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-runner")
-LOCK = Path("/run/lock/homelab-sentinel-native-acceptance.lock")
+LOCK = Path("/run/homelab-sentinel-native-acceptance.lock")
 APP = Path("/opt/homelab-sentinel-oss")
 ETC = Path("/etc/homelab-sentinel-oss")
 RUNTIME = Path("/run/homelab-sentinel-oss")
@@ -93,6 +93,51 @@ def verify_git_blob_bytes(data: bytes, expected_blob: str, expected_size: int):
         raise SafetyError("Staged file bytes do not match the pinned Git blob")
 
 
+def safe_read_regular(path: Path, *, expected_info=None, max_bytes=1024 * 1024) -> bytes:
+    before = os.lstat(path)
+    identity = (before.st_dev, before.st_ino, before.st_uid, before.st_gid,
+                stat.S_IFMT(before.st_mode), stat.S_IMODE(before.st_mode),
+                before.st_nlink, before.st_size)
+    if (not stat.S_ISREG(before.st_mode) or before.st_nlink != 1
+            or before.st_size < 0 or before.st_size > max_bytes):
+        raise SafetyError("File is not a bounded single-link regular file")
+    if expected_info is not None:
+        expected_identity = (expected_info.st_dev, expected_info.st_ino,
+                             expected_info.st_uid, expected_info.st_gid,
+                             stat.S_IFMT(expected_info.st_mode),
+                             stat.S_IMODE(expected_info.st_mode),
+                             expected_info.st_nlink, expected_info.st_size)
+        if identity != expected_identity:
+            raise SafetyError("File identity changed before safe read")
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_NONBLOCK", 0))
+    try:
+        opened = os.fstat(fd)
+        opened_identity = (opened.st_dev, opened.st_ino, opened.st_uid, opened.st_gid,
+                           stat.S_IFMT(opened.st_mode), stat.S_IMODE(opened.st_mode),
+                           opened.st_nlink, opened.st_size)
+        if opened_identity != identity:
+            raise SafetyError("Opened file identity differs from lstat")
+        chunks, remaining = [], before.st_size
+        while remaining:
+            chunk = os.read(fd, min(65536, remaining))
+            if not chunk:
+                raise SafetyError("File shortened during safe read")
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        if os.read(fd, 1):
+            raise SafetyError("File grew during safe read")
+        after = os.fstat(fd)
+        after_identity = (after.st_dev, after.st_ino, after.st_uid, after.st_gid,
+                          stat.S_IFMT(after.st_mode), stat.S_IMODE(after.st_mode),
+                          after.st_nlink, after.st_size)
+        if after_identity != identity:
+            raise SafetyError("File identity changed during safe read")
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
 def validate_peer_payload(report, *, role, phase, nonce, pid, uid, invocation, cgroup, checks):
     expected_keys = {"role", "phase", "nonce", "pid", "uid", "invocation_id", "cgroup", "checks"}
     if not isinstance(report, dict) or set(report) != expected_keys:
@@ -141,6 +186,65 @@ def write_safe_diagnostic(phase: str, exc: BaseException):
         stream.flush()
         os.fsync(stream.fileno())
     return path
+
+
+class UploadHelperSequence:
+    EVENTS = ("upload-ready", "tcp-go", "helper-final", "helper-inactive",
+              "upload-final", "upload-inactive")
+
+    def __init__(self):
+        self.index = 0
+
+    def advance(self, event):
+        if self.index >= len(self.EVENTS) or event != self.EVENTS[self.index]:
+            expected = self.EVENTS[self.index] if self.index < len(self.EVENTS) else "complete"
+            raise SafetyError("Upload/helper protocol order mismatch; expected " + expected)
+        self.index += 1
+
+    def complete(self):
+        if self.index != len(self.EVENTS):
+            raise SafetyError("Upload/helper protocol ended before both invocations completed")
+        return True
+
+
+def read_bounded_line(stream, maximum):
+    raw = stream.readline(maximum + 1)
+    if len(raw) > maximum or not raw.endswith(b"\\n"):
+        raise SafetyError("Bounded protocol frame is malformed")
+    return raw
+
+
+def tcp_nonce_gate(listener, nonce, timeout=5):
+    listener.settimeout(timeout)
+    conn, _ = listener.accept()
+    with conn:
+        conn.settimeout(timeout)
+        stream = conn.makefile("rwb", buffering=0)
+        received = read_bounded_line(stream, 128)
+        if received != (nonce + "\\n").encode("ascii"):
+            raise SafetyError("Upload TCP nonce did not match this invocation")
+        stream.write(("GO " + nonce + "\\n").encode("ascii"))
+        stream.close()
+    return True
+
+
+def validate_operator_fixture_snapshot(snapshot):
+    required = {".", "agent.toml", "write-token", "operator-fixture", "operator-fixture/note"}
+    if set(snapshot) != required:
+        raise SafetyError("Retained reinstall fixture inventory is not exact")
+    root, fixture_dir, note = snapshot["."], snapshot["operator-fixture"], snapshot["operator-fixture/note"]
+    if root[0] != "dir" or root[2:5] != (0, 0, 0o755):
+        raise SafetyError("Retained configuration root identity mismatch")
+    if fixture_dir[0] != "dir" or fixture_dir[2:5] != (0, 0, 0o700):
+        raise SafetyError("Retained operator fixture directory identity mismatch")
+    if (note[0] != "file" or note[1] != b"synthetic retained operator data\\n"
+            or note[2:5] != (0, 0, 0o600) or note[7] != 1):
+        raise SafetyError("Retained operator fixture bytes or metadata mismatch")
+    config, token = snapshot["agent.toml"], snapshot["write-token"]
+    if config[0] != "file" or config[2:5] != (0, 0, 0o644) or config[7] != 1:
+        raise SafetyError("Retained configuration bytes or metadata invalid")
+    if token[0] != "file" or token[2:5] != (0, 0, 0o600) or token[7] != 1:
+        raise SafetyError("Retained upload credential metadata invalid")
 
 
 def expected_denial_errno(actual_errno, expected_errno):
@@ -215,14 +319,21 @@ def _read_stage_manifest(root: Path, expected_commit: str | None, expected_tree:
     if (not stat.S_ISDIR(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
             or stat.S_IMODE(info.st_mode) != 0o755 or info.st_dev != parent_info.st_dev):
         raise SafetyError("Pinned staging root is not root-controlled or is a mount boundary")
-    manifest = root / ".native-manifest"
-    mi = os.lstat(manifest)
-    if not stat.S_ISREG(mi.st_mode) or mi.st_uid != 0 or mi.st_gid != 0 or mi.st_nlink != 1 or mi.st_dev != info.st_dev or stat.S_IMODE(mi.st_mode) != 0o600:
-        raise SafetyError("Staging manifest identity mismatch")
-    entries = parse_stage_manifest(manifest.read_text(encoding="ascii"), expected_commit, expected_tree)
     mounts = mountpoint_paths()
     if root in mounts:
         raise SafetyError("Staging root is a mountpoint")
+    manifest = root / ".native-manifest"
+    if manifest in mounts:
+        raise SafetyError("Staging manifest is a mountpoint")
+    mi = os.lstat(manifest)
+    if not stat.S_ISREG(mi.st_mode) or mi.st_uid != 0 or mi.st_gid != 0 or mi.st_nlink != 1 or mi.st_dev != info.st_dev or stat.S_IMODE(mi.st_mode) != 0o600:
+        raise SafetyError("Staging manifest identity mismatch")
+    manifest_bytes = safe_read_regular(manifest, expected_info=mi, max_bytes=16384)
+    try:
+        manifest_text = manifest_bytes.decode("ascii")
+    except UnicodeDecodeError:
+        raise SafetyError("Staging manifest is not ASCII") from None
+    entries = parse_stage_manifest(manifest_text, expected_commit, expected_tree)
     expected_files = set(entries) | {".native-manifest"}
     expected_dirs = set()
     for rel in entries:
@@ -258,57 +369,90 @@ def _read_stage_manifest(root: Path, expected_commit: str | None, expected_tree:
             if fi.st_size != size:
                 raise SafetyError("Staged file size mismatch")
             validate_staged_type(fi.st_mode, "file")
-            verify_git_blob_bytes(item.read_bytes(), blob, size)
+            verify_git_blob_bytes(safe_read_regular(item, expected_info=fi, max_bytes=4 * 1024 * 1024), blob, size)
     validate_stage_inventory(expected_files, actual_files, expected_dirs, actual_dirs)
     return entries, actual_dirs
 
 
 def assert_bootstrap_lock():
-    fd = os.open(LOCK, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    if os.environ.get("SENTINEL_NATIVE_STAGE_VERIFIED") != "1":
+        raise SafetyError("Root stager did not attest verified payload staging")
     try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600:
-            raise SafetyError("Bootstrap lock identity mismatch")
+        inherited_fd = int(os.environ["SENTINEL_NATIVE_LOCK_FD"])
+        inherited = os.fstat(inherited_fd)
+        path_info = os.lstat(LOCK)
+        probe_fd = os.open(LOCK, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+    except (KeyError, ValueError, OSError):
+        raise SafetyError("Inherited bootstrap lock descriptor is unavailable") from None
+    try:
+        probe = os.fstat(probe_fd)
+        identity = (inherited.st_dev, inherited.st_ino)
+        if (not stat.S_ISREG(inherited.st_mode) or inherited.st_uid != 0
+                or inherited.st_gid != 0 or inherited.st_nlink != 1
+                or stat.S_IMODE(inherited.st_mode) != 0o600
+                or identity != (path_info.st_dev, path_info.st_ino)
+                or identity != (probe.st_dev, probe.st_ino)
+                or not stat.S_ISREG(path_info.st_mode) or path_info.st_uid != 0
+                or path_info.st_gid != 0 or path_info.st_nlink != 1
+                or stat.S_IMODE(path_info.st_mode) != 0o600):
+            raise SafetyError("Inherited bootstrap lock identity mismatch")
         import fcntl
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            fcntl.flock(probe_fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             return
-        fcntl.flock(fd, fcntl.LOCK_UN)
-        raise SafetyError("Bootstrap did not retain the exclusive lock")
+        fcntl.flock(probe_fd, fcntl.LOCK_UN)
+        raise SafetyError("Root stager no longer holds the exclusive lock")
     finally:
-        os.close(fd)
+        os.close(probe_fd)
 
 
 def verify_staged_sources(script: Path):
     if script.resolve().parent != RUNNER_STAGE:
         raise SafetyError("Refusing to execute a runner outside root-controlled staging")
     assert_bootstrap_lock()
-    runner_entries, _ = _read_stage_manifest(RUNNER_STAGE, None, None)
+    runner_commit = os.environ.get("SENTINEL_NATIVE_RUNNER_COMMIT")
+    runner_tree = os.environ.get("SENTINEL_NATIVE_RUNNER_TREE")
+    if (not runner_commit or not runner_tree or len(runner_commit) != 40
+            or len(runner_tree) != 40):
+        raise SafetyError("Root stager did not provide immutable runner pins")
+    runner_entries, _ = _read_stage_manifest(RUNNER_STAGE, runner_commit, runner_tree)
     runtime_entries, _ = _read_stage_manifest(STAGE, RUNTIME_COMMIT, RUNTIME_TREE)
-    if set(runner_entries) != {"common.py", "rollback_runner.py", "sandbox_runner.py"}:
-        raise SafetyError("Pinned runner payload is not the reviewed three-file set")
-    required_runtime = {
-        "deploy/install.py",
-        "deploy/systemd/homelab-sentinel-oss.service",
-        "deploy/systemd/homelab-sentinel-oss.timer",
-        "deploy/systemd/homelab-sentinel-oss-helper.service",
-        "deploy/systemd/homelab-sentinel-oss-helper.timer",
-        "deploy/systemd/upload.conf.example",
-        "sentinel/__init__.py", "sentinel/__main__.py", "sentinel/agent.py",
-        "sentinel/checks.py", "sentinel/config.py", "sentinel/containers.py",
-        "sentinel/health.py", "sentinel/helper.py", "sentinel/providers.py",
-        "sentinel/transport.py",
-    }
-    if set(runtime_entries) != required_runtime:
-        raise SafetyError("Pinned runtime payload contains missing or unexpected paths")
+    validate_manifest_entries(runner_entries, expected_stage_entries("runner"))
+    validate_manifest_entries(runtime_entries, expected_stage_entries("runtime"))
+
+
+def expected_stage_entries(kind: str):
+    if kind == "runner":
+        env_name = "SENTINEL_NATIVE_RUNNER_MANIFEST"
+        commit = os.environ.get("SENTINEL_NATIVE_RUNNER_COMMIT")
+        tree = os.environ.get("SENTINEL_NATIVE_RUNNER_TREE")
+    elif kind == "runtime":
+        env_name = "SENTINEL_NATIVE_RUNTIME_MANIFEST"
+        commit, tree = RUNTIME_COMMIT, RUNTIME_TREE
+    else:
+        raise SafetyError("Unknown immutable staging manifest kind")
+    raw = os.environ.get(env_name)
+    if not raw or not commit or not tree:
+        raise SafetyError("Root stager did not provide the original immutable blob manifest")
+    return parse_stage_manifest(f"COMMIT\\t{commit}\\nTREE\\t{tree}\\n{raw}\\n", commit, tree)
+
+
+def validate_manifest_entries(actual, expected):
+    if actual != expected:
+        raise SafetyError("Staging manifest differs from the original embedded blob table")
+    return True
 
 
 def remove_generated_tree(root: Path):
     if root == RUNNER_STAGE:
-        entries, directories = _read_stage_manifest(root, None, None)
+        entries, directories = _read_stage_manifest(
+            root, os.environ.get("SENTINEL_NATIVE_RUNNER_COMMIT"),
+            os.environ.get("SENTINEL_NATIVE_RUNNER_TREE"))
+        validate_manifest_entries(entries, expected_stage_entries("runner"))
     elif root == STAGE:
         entries, directories = _read_stage_manifest(root, RUNTIME_COMMIT, RUNTIME_TREE)
+        validate_manifest_entries(entries, expected_stage_entries("runtime"))
     else:
         raise SafetyError("Refusing cleanup outside exact generated staging roots")
     manifest = root / ".native-manifest"
@@ -349,11 +493,13 @@ def assert_initially_clean(installer):
 
 
 def assert_file(path: Path, data: bytes, mode=0o644):
+    assert_not_mountpoint(path)
     info = os.lstat(path)
-    if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0:
-        raise SafetyError(f"Unexpected file identity: {path}")
-    if stat.S_IMODE(info.st_mode) != mode or path.read_bytes() != data:
-        raise SafetyError(f"File content or mode mismatch: {path}")
+    if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+            or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != mode):
+        raise SafetyError("Unexpected managed file identity")
+    if safe_read_regular(path, expected_info=info, max_bytes=max(len(data), 1)) != data:
+        raise SafetyError("Managed file content mismatch")
 
 
 def assert_absent(paths):
@@ -370,12 +516,25 @@ def assert_uninstalled(installer):
 
 def configure_synthetic_upload(installer):
     installer.upload_preflight(TEST_HOST)
-    old = (ETC / "agent.toml").read_bytes()
+    config = ETC / "agent.toml"
+    config_info = os.lstat(config)
+    if (not stat.S_ISREG(config_info.st_mode) or config_info.st_uid != 0
+            or config_info.st_gid != 0 or config_info.st_nlink != 1
+            or stat.S_IMODE(config_info.st_mode) != 0o644):
+        raise SafetyError("Synthetic upload config source identity mismatch")
+    old = safe_read_regular(config, expected_info=config_info, max_bytes=65536)
     new = installer.upload_config(TEST_HOST, "https://acceptance.invalid")
     token = installer.token_bytes("0" * 64)
-    dropin = installer.source_bytes(STAGE / "deploy/systemd/upload.conf.example")
+    dropin_path = STAGE / "deploy/systemd/upload.conf.example"
+    dropin_info = os.lstat(dropin_path)
+    dropin = safe_read_regular(dropin_path, expected_info=dropin_info, max_bytes=4096)
     manifest = APP / installer.MANIFEST_NAME
-    old_manifest = manifest.read_bytes()
+    manifest_info = os.lstat(manifest)
+    if (not stat.S_ISREG(manifest_info.st_mode) or manifest_info.st_uid != 0
+            or manifest_info.st_gid != 0 or manifest_info.st_nlink != 1
+            or stat.S_IMODE(manifest_info.st_mode) != 0o600):
+        raise SafetyError("Synthetic upload manifest source identity mismatch")
+    old_manifest = safe_read_regular(manifest, expected_info=manifest_info, max_bytes=1024 * 1024)
     managed = installer.verified_inventory(old_manifest)
     managed[UNITS / (installer.SERVICE + ".d") / "10-upload.conf"] = dropin
     new_manifest = installer.manifest_bytes(managed)
@@ -391,33 +550,44 @@ def uninstall_managed(installer):
     assert_uninstalled(installer)
 
 
-def retained_snapshot():
-    result = {}
-    root_info = os.lstat(ETC)
+def retained_snapshot(root: Path = ETC):
+    root_info = os.lstat(root)
     mounts = mountpoint_paths()
-    if ETC in mounts:
-        raise SafetyError("Retained configuration root is a mountpoint")
-    if not stat.S_ISDIR(root_info.st_mode):
-        raise SafetyError("Retained configuration root is not a directory")
-    for path in (ETC, *sorted(ETC.rglob("*"))):
-        info = os.lstat(path)
-        if path != ETC and path in mounts:
-            raise SafetyError("Retained configuration contains a mountpoint")
-        if info.st_dev != root_info.st_dev:
-            raise SafetyError("Retained configuration contains a mount boundary")
-        if stat.S_ISREG(info.st_mode):
-            if info.st_nlink != 1:
-                raise SafetyError("Retained file has multiple links")
-            data = path.read_bytes()
-            kind = "file"
-        elif stat.S_ISDIR(info.st_mode):
-            data = None
-            kind = "dir"
-        else:
-            raise SafetyError("Unexpected retained configuration object")
-        result[str(path.relative_to(ETC))] = (
-            kind, data, info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode),
-            info.st_dev, info.st_ino, info.st_nlink)
+    if (root in mounts or not stat.S_ISDIR(root_info.st_mode)
+            or root_info.st_uid != os.geteuid() or root_info.st_gid != os.getegid()
+            or stat.S_IMODE(root_info.st_mode) != 0o755):
+        raise SafetyError("Retained configuration root is not an owned plain directory")
+    result = {}
+    for current, dirs, files in os.walk(root, topdown=True, followlinks=False):
+        base = Path(current)
+        dirs.sort()
+        files.sort()
+        for name in list(dirs):
+            path = base / name
+            info = os.lstat(path)
+            if (path in mounts or info.st_dev != root_info.st_dev
+                    or not stat.S_ISDIR(info.st_mode)
+                    or info.st_uid != os.geteuid() or info.st_gid != os.getegid()):
+                dirs.remove(name)
+                raise SafetyError("Retained configuration contains a mount, symlink or non-directory")
+            result[str(path.relative_to(root))] = (
+                "dir", None, info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode),
+                info.st_dev, info.st_ino, info.st_nlink)
+        for name in files:
+            path = base / name
+            info = os.lstat(path)
+            if path in mounts or info.st_dev != root_info.st_dev:
+                raise SafetyError("Retained configuration contains a mount boundary")
+            if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                    or info.st_uid != os.geteuid() or info.st_gid != os.getegid()):
+                raise SafetyError("Unexpected retained configuration object")
+            data = safe_read_regular(path, expected_info=info, max_bytes=1024 * 1024)
+            result[str(path.relative_to(root))] = (
+                "file", data, info.st_uid, info.st_gid, stat.S_IMODE(info.st_mode),
+                info.st_dev, info.st_ino, info.st_nlink)
+    result["."] = ("dir", None, root_info.st_uid, root_info.st_gid,
+                   stat.S_IMODE(root_info.st_mode), root_info.st_dev,
+                   root_info.st_ino, root_info.st_nlink)
     return result
 
 
@@ -434,13 +604,13 @@ def compare_retained_snapshot(expected, actual, *, ignore_inode_paths=()):
     return True
 
 
-def remove_retained_config(expected, *, ignore_inode_paths=()):
-    if not expected or not os.path.lexists(ETC):
+def remove_retained_config(expected, *, root: Path = ETC, ignore_inode_paths=()):
+    if not expected or not os.path.lexists(root):
         raise SafetyError("Retained configuration snapshot is missing")
-    actual = retained_snapshot()
+    actual = retained_snapshot(root)
     compare_retained_snapshot(expected, actual, ignore_inode_paths=ignore_inode_paths)
-    files = [ETC / rel for rel, value in expected.items() if value[0] == "file"]
-    dirs = [ETC / rel for rel, value in expected.items() if value[0] == "dir"]
+    files = [root / rel for rel, value in expected.items() if value[0] == "file"]
+    dirs = [root / rel for rel, value in expected.items() if value[0] == "dir"]
     for path in sorted(files, key=lambda p: len(p.parts), reverse=True):
         os.unlink(path)
     for path in sorted(dirs, key=lambda p: len(p.parts), reverse=True):
