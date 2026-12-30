@@ -199,7 +199,7 @@ def rollback_reinstall(installer):
     fixture = fixture_dir / "note"
     fd = os.open(fixture, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(fd, "wb") as stream:
-        stream.write(b"synthetic retained operator data\\n")
+        stream.write(b"synthetic retained operator data\n")
         stream.flush()
         os.fsync(stream.fileno())
 

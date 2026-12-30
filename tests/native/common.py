@@ -209,7 +209,7 @@ class UploadHelperSequence:
 
 def read_bounded_line(stream, maximum):
     raw = stream.readline(maximum + 1)
-    if len(raw) > maximum or not raw.endswith(b"\\n"):
+    if len(raw) > maximum or not raw.endswith(b"\n"):
         raise SafetyError("Bounded protocol frame is malformed")
     return raw
 
@@ -221,9 +221,9 @@ def tcp_nonce_gate(listener, nonce, timeout=5):
         conn.settimeout(timeout)
         stream = conn.makefile("rwb", buffering=0)
         received = read_bounded_line(stream, 128)
-        if received != (nonce + "\\n").encode("ascii"):
+        if received != (nonce + "\n").encode("ascii"):
             raise SafetyError("Upload TCP nonce did not match this invocation")
-        stream.write(("GO " + nonce + "\\n").encode("ascii"))
+        stream.write(("GO " + nonce + "\n").encode("ascii"))
         stream.close()
     return True
 
@@ -238,7 +238,7 @@ def validate_operator_fixture_snapshot(snapshot):
         raise SafetyError("Retained configuration root identity mismatch")
     if fixture_dir[0] != "dir" or fixture_dir[2:4] != owner or fixture_dir[4] != 0o700:
         raise SafetyError("Retained operator fixture directory identity mismatch")
-    if (note[0] != "file" or note[1] != b"synthetic retained operator data\\n"
+    if (note[0] != "file" or note[1] != b"synthetic retained operator data\n"
             or note[2:4] != owner or note[4] != 0o600 or note[7] != 1):
         raise SafetyError("Retained operator fixture bytes or metadata mismatch")
     config, token = snapshot["agent.toml"], snapshot["write-token"]
@@ -436,7 +436,7 @@ def expected_stage_entries(kind: str):
     raw = os.environ.get(env_name)
     if not raw or not commit or not tree:
         raise SafetyError("Root stager did not provide the original immutable blob manifest")
-    return parse_stage_manifest(f"COMMIT\\t{commit}\\nTREE\\t{tree}\\n{raw}\\n", commit, tree)
+    return parse_stage_manifest(f"COMMIT\t{commit}\nTREE\t{tree}\n{raw}\n", commit, tree)
 
 
 def validate_manifest_entries(actual, expected):
