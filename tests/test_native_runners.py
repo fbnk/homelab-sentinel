@@ -6,6 +6,7 @@ import ast
 import errno
 import fcntl
 import io
+import importlib.util
 import os
 import re
 import socket
@@ -36,6 +37,7 @@ from common import (
     remove_retained_config, validate_operator_fixture_snapshot,
     expected_stage_entries, validate_manifest_entries,
     verify_git_blob_bytes,
+    attempt_owned_stops,
 )
 
 
@@ -186,6 +188,49 @@ class NativeRunnerSourceTests(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 namespace["acquire_lock"](fifo)
             self.assertEqual(target.read_text(), "untouched")
+
+    def test_installer_write_new_default_mode_matches_installed_manifest_contract(self):
+        spec = importlib.util.spec_from_file_location(
+            "native_installer_write_mode_test", ROOT / "deploy" / "install.py")
+        self.assertIsNotNone(spec)
+        installer = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(installer)
+        payload = b'{"synthetic":"installer write_new mode fixture"}\n'
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "install-manifest.json"
+            created = []
+            previous_umask = os.umask(0o077)
+            try:
+                installer.write_new(target, payload, created)
+            finally:
+                os.umask(previous_umask)
+            info = os.lstat(target)
+            self.assertTrue(stat.S_ISREG(info.st_mode))
+            self.assertEqual(target.read_bytes(), payload)
+            self.assertEqual(stat.S_IMODE(info.st_mode), 0o644)
+            # Ownership is the invoking test user here; no chown/root privilege
+            # is simulated. The same write_new call runs as root on test01.
+            self.assertEqual((info.st_uid, info.st_gid), (os.geteuid(), os.getegid()))
+            self.assertEqual(created, [target])
+
+    def test_sandbox_stop_failures_do_not_skip_the_other_owned_probe(self):
+        attempted = []
+        def stopper(unit, pid, invocation):
+            attempted.append(unit)
+            if unit == "helper.service":
+                raise subprocess.TimeoutExpired(["systemctl", "stop"], 5)
+            raise subprocess.CalledProcessError(1, ["systemctl", "stop"])
+        errors = attempt_owned_stops(
+            (("helper.service", 101, "h" * 32), ("upload.service", 202, "u" * 32)),
+            stopper,
+        )
+        self.assertEqual(attempted, ["helper.service", "upload.service"])
+        self.assertEqual(errors, [
+            ("helper.service", "TimeoutExpired"),
+            ("upload.service", "CalledProcessError"),
+        ])
+        self.assertEqual(attempt_owned_stops(
+            (("missing.service", None, None),), stopper), [])
 
     def test_reinstall_retained_fixture_happy_path_and_snapshot_cleanup(self):
         with tempfile.TemporaryDirectory() as temp:
