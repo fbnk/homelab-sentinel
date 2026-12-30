@@ -32,6 +32,7 @@ class NativeRunnerSourceTests(unittest.TestCase):
         self.assertIn('if [[ "$UID" -eq 0 ]]', source)
         self.assertIn('git -C "$ROOT" archive "$RUNNER_COMMIT"', source)
         self.assertIn('git -C "$ROOT" archive "$RUNTIME_COMMIT"', source)
+        self.assertIn('sudo test -L "$directory"', source)
         self.assertIn('RUNNER_TREE=', source)
         self.assertIn('RUNTIME_TREE=', source)
         self.assertIn('sudo /usr/bin/python3 -I -B "$ENTRY"', source)

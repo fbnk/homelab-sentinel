@@ -21,6 +21,10 @@ if [[ "$(hostname -s)" != "test01" ]]; then
 fi
 
 for directory in /opt /etc /etc/systemd /etc/systemd/system /run /run/lock; do
+  if ! sudo test -d "$directory" || sudo test -L "$directory"; then
+    echo "HOLD: unsafe directory path: $directory" >&2
+    exit 1
+  fi
   owner="$(sudo /usr/bin/stat -c '%u' "$directory")"
   mode="$(sudo /usr/bin/stat -c '%a' "$directory")"
   if [[ "$owner" != "0" ]]; then
