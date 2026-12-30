@@ -410,6 +410,12 @@ def install_override(unit, role, nonce, args):
                   os.lstat(path).st_dev, os.lstat(path).st_ino, path.read_bytes()), command
 
 
+def proc_effective_gid(pid):
+    status = Path(f"/proc/{pid}/status").read_text()
+    gid_line = next(line for line in status.splitlines() if line.startswith("Gid:"))
+    return int(gid_line.split()[1])
+
+
 def current_invocation(unit):
     pid = int(show(unit, "MainPID") or "0")
     invocation = show(unit, "InvocationID")
@@ -464,7 +470,9 @@ def authenticate_report(server, unit, role, nonce, phase, expected_checks, expec
         if show(unit, "ActiveState") not in ("activating", "active") or show(unit, "SubState") != "start":
             raise SafetyError("Probe unit is not in its expected live oneshot state")
         proc_uid, proc_cgroup, proc_invocation = proc_identity(peer_pid)
-        if peer_uid != proc_uid or proc_cgroup != cgroup or proc_invocation != invocation:
+        proc_gid = proc_effective_gid(peer_pid)
+        if (peer_uid != proc_uid or peer_gid != proc_gid
+                or proc_cgroup != cgroup or proc_invocation != invocation):
             raise SafetyError("Probe peer credentials, cgroup or invocation do not match systemd")
         raw = conn.makefile("rb").readline(8193)
         if len(raw) > 8192 or not raw.endswith(b"\n"):
@@ -477,7 +485,9 @@ def authenticate_report(server, unit, role, nonce, phase, expected_checks, expec
         if show(unit, "MainPID") != str(peer_pid) or show(unit, "InvocationID") != invocation:
             raise SafetyError("Systemd invocation changed while authenticating probe report")
         uid_after, cgroup_after, invocation_after = proc_identity(peer_pid)
-        if (uid_after, cgroup_after, invocation_after) != (proc_uid, proc_cgroup, proc_invocation):
+        gid_after = proc_effective_gid(peer_pid)
+        if ((uid_after, gid_after, cgroup_after, invocation_after)
+                != (proc_uid, proc_gid, proc_cgroup, proc_invocation)):
             raise SafetyError("Probe process identity changed while authenticating report")
         if peer_gid != 0 and role.startswith("helper"):
             raise SafetyError("Helper probe peer group identity mismatch")
@@ -564,7 +574,9 @@ def assert_credential_host_control(token):
     assert_not_mountpoint(loaded)
     li = os.lstat(loaded)
     if (not stat.S_ISREG(li.st_mode) or li.st_uid != 0 or li.st_gid != 0
-            or li.st_nlink != 1 or loaded.read_bytes() != token):
+            or li.st_nlink != 1 or stat.S_IMODE(li.st_mode) != 0o440
+            or "system.posix_acl_access" not in os.listxattr(loaded)
+            or loaded.read_bytes() != token):
         raise SafetyError("Loaded systemd credential host control failed")
 
 
@@ -772,8 +784,19 @@ def main():
         collector, helper = installer.SERVICE, installer.HELPER_SERVICE
         baselines[collector] = unit_properties(collector)
         baselines[helper] = unit_properties(helper)
-        if baselines[collector]["LoadCredential"]:
-            raise SafetyError("Local collector unexpectedly has a systemd credential")
+        local_policy = baselines[collector]
+        helper_policy = baselines[helper]
+        if (local_policy["DynamicUser"] != "yes" or local_policy["PrivateNetwork"] != "yes"
+                or local_policy["NoNewPrivileges"] != "yes" or local_policy["ProtectSystem"] != "strict"
+                or local_policy["PrivateTmp"] != "yes" or "AF_UNIX" not in local_policy["RestrictAddressFamilies"]
+                or local_policy["LoadCredential"]):
+            raise SafetyError("Local collector unit policy does not match the reviewed runtime")
+        if (helper_policy["User"] != "root" or helper_policy["Group"] != "root"
+                or helper_policy["PrivateNetwork"] != "yes" or helper_policy["NoNewPrivileges"] != "yes"
+                or helper_policy["ProtectSystem"] != "strict" or helper_policy["PrivateTmp"] != "yes"
+                or "AF_UNIX" not in helper_policy["RestrictAddressFamilies"]
+                or helper_policy["LoadCredential"]):
+            raise SafetyError("Helper unit policy does not match the reviewed runtime")
         local_rec, local_helper = run_oneshot(collector, "local", canary, host_tmp_record, host_inode, baselines[collector]), run_oneshot(helper, "helper", canary, host_tmp_record, host_inode, baselines[helper])
         overrides.extend((local_rec, local_helper))
         remove_overrides(overrides, baselines)

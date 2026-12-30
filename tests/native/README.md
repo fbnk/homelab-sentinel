@@ -57,13 +57,14 @@ properties are read back and compared before and after each probe.
 The local collector and helper are checked for non-root/root identity as
 appropriate, AF_UNIX positive controls, AF_INET/AF_INET6 policy denials,
 private network namespaces, read-only protected-file access, and writable
-private temporary storage. The upload collector proves a successful read via
-the production `transport.read_token` function and a loopback TCP nonce
+private temporary storage. The upload collector proves a successful read via the production
+`transport.read_token` function, separately proves that its DynamicUser cannot
+open the existing 0600 source credential, and completes a loopback TCP nonce
 round-trip. While that same collector invocation is held alive after the
 successful credential read, the helper must be unable to open either the
-source credential or the live systemd credential path. The positive collector
-read and live-process correlation are required; ENOENT by itself is not a
-PASS.
+source credential or the live systemd credential path. Host-side existence,
+mode, ACL and byte controls are checked before and after the helper probe;
+ENOENT by itself is not a PASS.
 
 These are active probes of the installed units with a temporary test payload
 in place of the normal application command. They are not a proof of every

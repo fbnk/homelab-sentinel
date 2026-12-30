@@ -87,7 +87,18 @@ stage_tree() {
     (( total <= 33554432 && count <= 160 )) || { echo "HOLD: staging budget exceeded." >&2; return 1; }
     target="$destination/$rel"; parent="$(dirname "$target")"
     [[ "$parent" == "$destination" ]] || sudo /usr/bin/mkdir -p -m 0755 -- "$parent"
-    git -C "$ROOT" cat-file blob "$sha" | sudo /usr/bin/dd of="$target" oflag=excl status=none
+    git -C "$ROOT" cat-file blob "$sha" | sudo /usr/bin/python3 -I -c '
+import os, sys
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+with os.fdopen(fd, "wb") as output:
+    while True:
+        chunk = sys.stdin.buffer.read(65536)
+        if not chunk:
+            break
+        output.write(chunk)
+    output.flush()
+    os.fsync(output.fileno())
+' "$target"
     sudo /usr/bin/chmod 0644 -- "$target"
     actual="$(git hash-object "$target")"
     [[ "$actual" == "$sha" ]] || { echo "HOLD: staged blob mismatch." >&2; return 1; }
