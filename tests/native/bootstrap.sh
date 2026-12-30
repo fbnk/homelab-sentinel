@@ -11,18 +11,18 @@ read -r CONSENT
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
 
 ROOT_STAGER="$(cat <<'PY'
-import fcntl, hashlib, os, platform, socket, stat, subprocess, sys
+import fcntl, hashlib, os, platform, signal, socket, stat, subprocess, sys
 from pathlib import Path
 
-RUNNER_COMMIT = "010951998c4ba63b05e60449ffe8d3b65530b54d"
-RUNNER_TREE = "4a9878e6a40e4041e668da2fcfac04f0b3bc1059"
+RUNNER_COMMIT = "84992160f8dabe2a222995cfd8ac481b460d1564"
+RUNNER_TREE = "710a5f1cbc15a75b1994a24c2f30c1459ffa39b5"
 RUNTIME_COMMIT = "6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9"
 RUNTIME_TREE = "f1cdceea1822f53f9a009a726e7b3a1b20b74101"
 RUNNER_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-runner")
 RUNTIME_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-source")
 LOCK = Path("/run/homelab-sentinel-native-acceptance.lock")
 RUNNER = (
-    ("common.py", "bc251ccaf3458328c7945403e6dee0f5d77271e0", 29037),
+    ("common.py", "a0cbc9dad3a0a3e64b437d24383e36f8cdb06a41", 29448),
     ("rollback_runner.py", "836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749),
     ("sandbox_runner.py", "b2c6dcc03acaab3bf26aa798b76764c771afbb49", 45954),
 )
@@ -233,6 +233,37 @@ def stage_verified_payload(entries):
                 pass
         raise
 
+def run_runner(args, env, lock_fd, timeout=360, interrupt_grace=20, terminate_grace=10):
+    """Run an isolated child group; retain the lock through bounded shutdown."""
+    child = subprocess.Popen(
+        args, cwd="/", env=env, pass_fds=(lock_fd,), start_new_session=True)
+    try:
+        return child.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGINT)
+        except ProcessLookupError:
+            pass
+        try:
+            child.wait(timeout=interrupt_grace)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(child.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+            try:
+                child.wait(timeout=terminate_grace)
+            except subprocess.TimeoutExpired:
+                try:
+                    os.killpg(child.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+                child.wait()
+        raise RuntimeError(
+            "runner exceeded its bounded deadline; controlled shutdown completed; lock retained until exit"
+        )
+
+
 def main():
     mode, consent = sys.argv[1], sys.argv[2]
     if mode not in ("rollback", "sandbox") or consent != "TEST01-NATIVE-ACCEPTANCE":
@@ -252,12 +283,12 @@ def main():
             f"FILE\t{path}\t{blob}\t{size}" for path, blob, size in RUNNER)
         env["SENTINEL_NATIVE_RUNTIME_MANIFEST"] = "\n".join(
             f"FILE\t{path}\t{blob}\t{size}" for path, blob, size in RUNTIME)
-        result = subprocess.run(
+        result_code = run_runner(
             ["/usr/bin/python3", "-I", "-B", str(entry), "--confirm-disposable-test01"],
-            cwd="/", env=env, pass_fds=(lock_fd,), timeout=360, check=False)
+            env, lock_fd, timeout=360)
         if result.returncode == 0 and (os.path.lexists(RUNNER_STAGE) or os.path.lexists(RUNTIME_STAGE)):
             fail("runner reported success without removing both staged trees")
-        return result.returncode
+        return result_code
     finally:
         os.close(lock_fd)
 
@@ -274,7 +305,7 @@ python3 - "$ROOT" <<'PY' | sudo /usr/bin/python3 -I -c "$ROOT_STAGER" "$MODE" "$
 import hashlib, subprocess, sys
 root = sys.argv[1]
 manifest = (
-    ("bc251ccaf3458328c7945403e6dee0f5d77271e0", 29037),
+    ("a0cbc9dad3a0a3e64b437d24383e36f8cdb06a41", 29448),
     ("836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749),
     ("b2c6dcc03acaab3bf26aa798b76764c771afbb49", 45954),
     ("e2b4f4e943c3f9af1ab3f9507154e4765c3bb730", 43057),

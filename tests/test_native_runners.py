@@ -136,6 +136,33 @@ class NativeRunnerSourceTests(unittest.TestCase):
             result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True)
             self.assertEqual(result.returncode, expected, result.stderr)
 
+    def test_root_stager_timeout_requests_controlled_shutdown_before_return(self):
+        source, _ = self.extract_root_stager()
+        namespace = {"__name__": "native_stager_timeout_test"}
+        exec(compile(source, "embedded-root-stager.py", "exec"), namespace)
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "sigint-received"
+            lock_fd = namespace["acquire_lock"](Path(directory) / "lock")
+            script = (
+                "import pathlib,signal,sys,time\n"
+                "marker=pathlib.Path(sys.argv[1])\n"
+                "def stop(signum, frame):\n"
+                " marker.write_text(str(signum))\n"
+                " raise SystemExit(0)\n"
+                "signal.signal(signal.SIGINT, stop)\n"
+                "time.sleep(30)\n"
+            )
+            try:
+                with self.assertRaisesRegex(RuntimeError, "controlled shutdown completed"):
+                    namespace["run_runner"](
+                        [sys.executable, "-c", script, str(marker)],
+                        dict(os.environ), lock_fd, timeout=0.1,
+                        interrupt_grace=2, terminate_grace=1,
+                    )
+                self.assertEqual(marker.read_text(), "2")
+            finally:
+                os.close(lock_fd)
+
     def test_actual_root_stager_lock_is_exclusive_and_no_follow(self):
         source, _ = self.extract_root_stager()
         namespace = {"__name__": "native_stager_lock_test"}
@@ -275,9 +302,9 @@ class NativeRunnerSourceTests(unittest.TestCase):
         source = (NATIVE / "bootstrap.sh").read_text()
         stager, _ = self.extract_root_stager()
         self.assertIn("TEST01-NATIVE-ACCEPTANCE", source)
-        self.assertIn('RUNNER_COMMIT = "010951998c4ba63b05e60449ffe8d3b65530b54d"', stager)
-        self.assertIn('RUNNER_TREE = "4a9878e6a40e4041e668da2fcfac04f0b3bc1059"', stager)
-        self.assertIn('("common.py", "bc251ccaf3458328c7945403e6dee0f5d77271e0", 29037)', stager)
+        self.assertIn('RUNNER_COMMIT = "84992160f8dabe2a222995cfd8ac481b460d1564"', stager)
+        self.assertIn('RUNNER_TREE = "710a5f1cbc15a75b1994a24c2f30c1459ffa39b5"', stager)
+        self.assertIn('("common.py", "a0cbc9dad3a0a3e64b437d24383e36f8cdb06a41", 29448)', stager)
         self.assertIn('("rollback_runner.py", "836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749)', stager)
         self.assertIn('("sandbox_runner.py", "b2c6dcc03acaab3bf26aa798b76764c771afbb49", 45954)', stager)
         self.assertIn("RUNTIME_COMMIT =", stager)
