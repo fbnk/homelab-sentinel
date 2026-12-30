@@ -15,9 +15,31 @@ case "$MODE" in
   *) echo "Usage: bash tests/native/bootstrap.sh {rollback|sandbox}" >&2; exit 2 ;;
 esac
 
+if [[ "$(hostname -s)" != "test01" ]]; then
+  echo "HOLD: this runner is restricted to test01." >&2
+  exit 2
+fi
+
+for directory in /opt /etc /etc/systemd /etc/systemd/system /run /run/lock; do
+  owner="$(sudo /usr/bin/stat -c '%u' "$directory")"
+  mode="$(sudo /usr/bin/stat -c '%a' "$directory")"
+  if [[ "$owner" != "0" ]]; then
+    echo "HOLD: unsafe owner on $directory" >&2
+    exit 1
+  fi
+  if (( (8#$mode & 8#022) != 0 )); then
+    if [[ "$directory" == "/run/lock" ]] && (( (8#$mode & 8#1000) != 0 )); then
+      :
+    else
+      echo "HOLD: unsafe permissions on $directory" >&2
+      exit 1
+    fi
+  fi
+done
+
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-RUNNER_COMMIT="c9f95e66ce62ba9caa7fb101c79981748535070a"
-RUNNER_TREE="1496aeb673935774d4a4f52c15d8c2fad3f4c668"
+RUNNER_COMMIT="5f577ae1c7c52b5a631750f80d9e20625de26f34"
+RUNNER_TREE="8e197bf52a31c26234a03edea98775b93c6a1b98"
 RUNTIME_COMMIT="6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9"
 RUNTIME_TREE="f1cdceea1822f53f9a009a726e7b3a1b20b74101"
 RUNNER_STAGE="/opt/sentinel-alpha3-native-acceptance-runner"
@@ -35,9 +57,9 @@ verify_blob() {
 }
 verify_blob tests/native/common.py 7335a037b0b40f149f9a03adddccef19aad34350
 verify_blob tests/native/rollback_runner.py 4229bf3bd30033cd2df7b43119c2de9572c43668
-verify_blob tests/native/sandbox_runner.py f39f85e77b3fb6b95204c3e49497befe98ab3fd1
+verify_blob tests/native/sandbox_runner.py a1f2e9eb57b5c698c96537ef10461409c0f7cb70
 verify_blob tests/native/README.md 738ddbc2c52582f35dfe491f44cd98772de6f9fa
-verify_blob tests/test_native_runners.py df5556a04aea682b32f785e555bb0061b729cf79
+verify_blob tests/test_native_runners.py 1e057f16f7adad7515dd6c5e430f08cbd40b8031
 
 # Refuse symlinks, executable surprises and non-regular entries in either
 # pinned archive. Git tree modes are checked before privileged extraction.
