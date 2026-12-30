@@ -390,6 +390,7 @@ class ReinstallTests(unittest.TestCase):
                          f.units / (installer.SERVICE + ".d"), f.vendor / "homelab-.service.d",
                          f.units / "timers.target.wants" / installer.TIMER):
                 path.parent.mkdir(parents=True,exist_ok=True)
+                path.parent.chmod(0o755)
                 path.symlink_to("missing-synthetic-target")
                 with self.assertRaises(ValueError):
                     f.plan(upload=True)
@@ -397,6 +398,7 @@ class ReinstallTests(unittest.TestCase):
                 path.unlink()
             (f.units / "timers.target.wants").rmdir()
             f.app.mkdir()
+            f.app.chmod(0o755)
             malformed = f.app / installer.MANIFEST_NAME
             malformed.write_bytes(b"invalid manifest")
             with self.assertRaises(ValueError):
