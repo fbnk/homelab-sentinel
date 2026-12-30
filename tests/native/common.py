@@ -233,17 +233,18 @@ def validate_operator_fixture_snapshot(snapshot):
     if set(snapshot) != required:
         raise SafetyError("Retained reinstall fixture inventory is not exact")
     root, fixture_dir, note = snapshot["."], snapshot["operator-fixture"], snapshot["operator-fixture/note"]
-    if root[0] != "dir" or root[2:5] != (0, 0, 0o755):
+    owner = (os.geteuid(), os.getegid())
+    if root[0] != "dir" or root[2:4] != owner or root[4] != 0o755:
         raise SafetyError("Retained configuration root identity mismatch")
-    if fixture_dir[0] != "dir" or fixture_dir[2:5] != (0, 0, 0o700):
+    if fixture_dir[0] != "dir" or fixture_dir[2:4] != owner or fixture_dir[4] != 0o700:
         raise SafetyError("Retained operator fixture directory identity mismatch")
     if (note[0] != "file" or note[1] != b"synthetic retained operator data\\n"
-            or note[2:5] != (0, 0, 0o600) or note[7] != 1):
+            or note[2:4] != owner or note[4] != 0o600 or note[7] != 1):
         raise SafetyError("Retained operator fixture bytes or metadata mismatch")
     config, token = snapshot["agent.toml"], snapshot["write-token"]
-    if config[0] != "file" or config[2:5] != (0, 0, 0o644) or config[7] != 1:
+    if config[0] != "file" or config[2:4] != owner or config[4] != 0o644 or config[7] != 1:
         raise SafetyError("Retained configuration bytes or metadata invalid")
-    if token[0] != "file" or token[2:5] != (0, 0, 0o600) or token[7] != 1:
+    if token[0] != "file" or token[2:4] != owner or token[4] != 0o600 or token[7] != 1:
         raise SafetyError("Retained upload credential metadata invalid")
 
 
@@ -381,7 +382,7 @@ def assert_bootstrap_lock():
         inherited_fd = int(os.environ["SENTINEL_NATIVE_LOCK_FD"])
         inherited = os.fstat(inherited_fd)
         path_info = os.lstat(LOCK)
-        probe_fd = os.open(LOCK, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0))
+        probe_fd = os.open(LOCK, os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except (KeyError, ValueError, OSError):
         raise SafetyError("Inherited bootstrap lock descriptor is unavailable") from None
     try:
