@@ -14,8 +14,8 @@ ROOT_STAGER="$(cat <<'PY'
 import fcntl, hashlib, os, platform, signal, socket, stat, subprocess, sys
 from pathlib import Path
 
-RUNNER_COMMIT = "84992160f8dabe2a222995cfd8ac481b460d1564"
-RUNNER_TREE = "710a5f1cbc15a75b1994a24c2f30c1459ffa39b5"
+RUNNER_COMMIT = "e7bc2dd6ec79a9f2d68a61ac7e171deb7b481117"
+RUNNER_TREE = "2ebf1248903e0b53234e3c299da60b9648d0e946"
 RUNTIME_COMMIT = "6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9"
 RUNTIME_TREE = "f1cdceea1822f53f9a009a726e7b3a1b20b74101"
 RUNNER_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-runner")
@@ -24,7 +24,7 @@ LOCK = Path("/run/homelab-sentinel-native-acceptance.lock")
 RUNNER = (
     ("common.py", "a0cbc9dad3a0a3e64b437d24383e36f8cdb06a41", 29448),
     ("rollback_runner.py", "836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749),
-    ("sandbox_runner.py", "b2c6dcc03acaab3bf26aa798b76764c771afbb49", 45954),
+    ("sandbox_runner.py", "e6593127ab7c6e8cbe7d401b656357cf87dc4592", 45898),
 )
 RUNTIME = (
     ("deploy/install.py", "e2b4f4e943c3f9af1ab3f9507154e4765c3bb730", 43057),
@@ -286,7 +286,7 @@ def main():
         result_code = run_runner(
             ["/usr/bin/python3", "-I", "-B", str(entry), "--confirm-disposable-test01"],
             env, lock_fd, timeout=360)
-        if result.returncode == 0 and (os.path.lexists(RUNNER_STAGE) or os.path.lexists(RUNTIME_STAGE)):
+        if result_code == 0 and (os.path.lexists(RUNNER_STAGE) or os.path.lexists(RUNTIME_STAGE)):
             fail("runner reported success without removing both staged trees")
         return result_code
     finally:
@@ -307,7 +307,7 @@ root = sys.argv[1]
 manifest = (
     ("a0cbc9dad3a0a3e64b437d24383e36f8cdb06a41", 29448),
     ("836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749),
-    ("b2c6dcc03acaab3bf26aa798b76764c771afbb49", 45954),
+    ("e6593127ab7c6e8cbe7d401b656357cf87dc4592", 45898),
     ("e2b4f4e943c3f9af1ab3f9507154e4765c3bb730", 43057),
     ("39a7de384c774fbd447e99e395bace10566ad9a7", 994),
     ("5997dc1b55224ceb9d18c100af93831aa0f99c2d", 205),

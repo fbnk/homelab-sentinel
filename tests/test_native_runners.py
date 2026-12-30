@@ -138,6 +138,52 @@ class NativeRunnerSourceTests(unittest.TestCase):
             result = subprocess.run([sys.executable, "-c", program], capture_output=True, text=True)
             self.assertEqual(result.returncode, expected, result.stderr)
 
+    def test_root_stager_main_preserves_exit_code_and_requires_cleanup(self):
+        source, _ = self.extract_root_stager()
+        for code, cleanup, expected in ((0, True, 0), (0, False, None),
+                                        (7, False, 7)):
+            with self.subTest(code=code, cleanup=cleanup), tempfile.TemporaryDirectory() as temp:
+                namespace = {"__name__": "native_stager_main_test"}
+                exec(compile(source, "embedded-root-stager.py", "exec"), namespace)
+                root = Path(temp)
+                lock = root / "lock"
+                runner = root / "runner"
+                runtime = root / "runtime"
+                acquire = namespace["acquire_lock"]
+
+                def stage(_):
+                    runner.mkdir()
+                    runtime.mkdir()
+
+                def run(_args, _env, lock_fd, **_kwargs):
+                    self.assertTrue(os.fstat(lock_fd).st_ino == lock.stat().st_ino)
+                    with self.assertRaises(RuntimeError):
+                        acquire(lock)
+                    if cleanup:
+                        runner.rmdir()
+                        runtime.rmdir()
+                    return code
+
+                namespace.update(
+                    RUNNER_STAGE=runner, RUNTIME_STAGE=runtime,
+                    host_parent_guard=lambda: None,
+                    acquire_lock=lambda: acquire(lock),
+                    read_and_verify_payload=lambda _stream: [],
+                    stage_verified_payload=stage, run_runner=run,
+                )
+                with patch.object(sys, "argv",
+                                  ["stager", "rollback", "TEST01-NATIVE-ACCEPTANCE"]), \
+                     patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO())):
+                    if expected is None:
+                        with self.assertRaisesRegex(RuntimeError, "without removing both"):
+                            namespace["main"]()
+                    else:
+                        self.assertEqual(namespace["main"](), expected)
+                fd = acquire(lock)
+                os.close(fd)
+                self.assertEqual(runner.exists(), not cleanup)
+                self.assertEqual(runtime.exists(), not cleanup)
+
     def test_root_stager_timeout_requests_controlled_shutdown_before_return(self):
         source, _ = self.extract_root_stager()
         namespace = {"__name__": "native_stager_timeout_test"}
@@ -347,11 +393,11 @@ class NativeRunnerSourceTests(unittest.TestCase):
         source = (NATIVE / "bootstrap.sh").read_text()
         stager, _ = self.extract_root_stager()
         self.assertIn("TEST01-NATIVE-ACCEPTANCE", source)
-        self.assertIn('RUNNER_COMMIT = "84992160f8dabe2a222995cfd8ac481b460d1564"', stager)
-        self.assertIn('RUNNER_TREE = "710a5f1cbc15a75b1994a24c2f30c1459ffa39b5"', stager)
+        self.assertIn('RUNNER_COMMIT = "e7bc2dd6ec79a9f2d68a61ac7e171deb7b481117"', stager)
+        self.assertIn('RUNNER_TREE = "2ebf1248903e0b53234e3c299da60b9648d0e946"', stager)
         self.assertIn('("common.py", "a0cbc9dad3a0a3e64b437d24383e36f8cdb06a41", 29448)', stager)
         self.assertIn('("rollback_runner.py", "836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749)', stager)
-        self.assertIn('("sandbox_runner.py", "b2c6dcc03acaab3bf26aa798b76764c771afbb49", 45954)', stager)
+        self.assertIn('("sandbox_runner.py", "e6593127ab7c6e8cbe7d401b656357cf87dc4592", 45898)', stager)
         self.assertIn("RUNTIME_COMMIT =", stager)
         self.assertIn("RUNTIME_TREE =", stager)
         self.assertIn("len(RUNNER) == 3", stager)
