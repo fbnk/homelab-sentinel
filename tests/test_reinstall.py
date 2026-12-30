@@ -24,13 +24,38 @@ spec.loader.exec_module(installer)
 class Fixture:
     def __init__(self, stack, root):
         self.root = root
+        # Build a synthetic source tree with explicit metadata. Never inherit
+        # checkout modes or the process umask in installer trust-boundary tests.
+        self.root.chmod(0o755)
+        self.source = root / "source"
         self.app = root / "opt" / installer.NAME
         self.etc = root / "etc" / installer.NAME
         self.units = root / "etc/systemd/system"
         self.vendor = root / "usr/lib/systemd/system"
         self.runtime = root / "run" / installer.NAME
-        for path in (self.app.parent, self.etc.parent, self.units, self.vendor, self.runtime.parent):
+        directories = (
+            self.app.parent, self.etc.parent, self.units, self.vendor,
+            self.runtime.parent, self.source, self.source / "sentinel",
+            self.source / "deploy", self.source / "deploy/systemd",
+        )
+        for path in directories:
             path.mkdir(parents=True, exist_ok=True)
+            path.chmod(0o755)
+        source_files = [
+            *sorted((ROOT / "sentinel").glob("*.py")),
+            ROOT / "deploy/install.py",
+            *sorted((ROOT / "deploy/systemd").iterdir()),
+        ]
+        for original in source_files:
+            if not original.is_file():
+                continue
+            target = self.source / original.relative_to(ROOT)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.parent.chmod(0o755)
+            target.write_bytes(original.read_bytes())
+            target.chmod(0o644)
+        # preflight() independently validates the loaded installer's __file__.
+        stack.enter_context(patch.object(installer, "__file__", str(self.source / "deploy/install.py")))
         self.owner_overrides = {}
         self.real_group_paths = set()
         self.calls = []
@@ -64,7 +89,7 @@ class Fixture:
         stack.enter_context(patch.object(installer.sys, "platform", "linux"))
         stack.enter_context(patch.object(installer, "PYTHON", sys.executable))
         self.kw = dict(app=self.app, etc=self.etc, units=self.units, runner=self.runner)
-        self.preflight_kw = dict(**self.kw, runtime=self.runtime, source=ROOT)
+        self.preflight_kw = dict(**self.kw, runtime=self.runtime, source=self.source)
 
     def runner(self, *args, **kwargs):
         self.calls.append(args[:2])
@@ -107,14 +132,14 @@ class Fixture:
         # Exercise the existing fresh/install, optional upload setup and managed
         # uninstall paths before hitting the new explicit reinstall operation.
         expected = installer.reviewed_files(with_helper=helper, with_upload=False,
-                                            source=ROOT, app=self.app, units=self.units)
+                                            source=self.source, app=self.app, units=self.units)
         cfg = self.etc / "agent.toml"
         files = {**expected, cfg: installer.config_bytes("test-host")}
         manifest = self.app / installer.MANIFEST_NAME
         files[manifest] = installer.manifest_bytes(expected, app=self.app, units=self.units)
         installer.install(files, **self.kw)
         if upload:
-            dropin = (ROOT / "deploy/systemd/upload.conf.example").read_bytes()
+            dropin = (self.source / "deploy/systemd/upload.conf.example").read_bytes()
             expected[self.units / (installer.SERVICE + ".d") / "10-upload.conf"] = dropin
             old = manifest.read_bytes()
             new = installer.manifest_bytes(expected, app=self.app, units=self.units)
@@ -169,6 +194,65 @@ class ReinstallTests(unittest.TestCase):
         self.assertFalse(os.path.lexists(f.runtime))
         self.assertEqual(f.leftovers(), ["unrelated.service"])
         self.assertEqual(list(f.app.parent.iterdir()), [])
+
+    def test_fixture_source_metadata_is_controlled_and_untrusted_sources_fail_closed(self):
+        with ExitStack() as stack:
+            f = self.fixture(stack, upload=True)
+            for directory in (f.root, f.source, f.source / "sentinel",
+                              f.source / "deploy", f.source / "deploy/systemd"):
+                self.assertEqual(stat.S_IMODE(directory.lstat().st_mode), 0o755)
+            for path in (*sorted((f.source / "sentinel").glob("*.py")),
+                         f.source / "deploy/install.py",
+                         *sorted((f.source / "deploy/systemd").iterdir())):
+                self.assertEqual(stat.S_IMODE(path.lstat().st_mode), 0o644)
+
+            source_file = f.source / "sentinel/__init__.py"
+            source_dir = f.source / "sentinel"
+            with self.subTest(reason="group-writable source file"):
+                source_file.chmod(0o664)
+                with self.assertRaisesRegex(ValueError, "Untrusted installation source"):
+                    f.plan(upload=True)
+                source_file.chmod(0o644)
+            with self.subTest(reason="group-writable source parent"):
+                source_dir.chmod(0o775)
+                with self.assertRaisesRegex(ValueError, "Untrusted directory"):
+                    f.plan(upload=True)
+                source_dir.chmod(0o755)
+            with self.subTest(reason="untrusted source file owner"):
+                f.owner_overrides[source_file] = (1000, 0)
+                with self.assertRaisesRegex(ValueError, "Untrusted installation source"):
+                    f.plan(upload=True)
+                del f.owner_overrides[source_file]
+            with self.subTest(reason="untrusted source directory owner"):
+                f.owner_overrides[source_dir] = (1000, 0)
+                with self.assertRaisesRegex(ValueError, "Untrusted directory"):
+                    f.plan(upload=True)
+                del f.owner_overrides[source_dir]
+            with self.subTest(reason="symlink source file"):
+                saved = source_file.with_name("__init__.py.saved")
+                source_file.rename(saved)
+                source_file.symlink_to(f.source / "sentinel/config.py")
+                with self.assertRaisesRegex(ValueError, "Untrusted installation source"):
+                    f.plan(upload=True)
+                source_file.unlink()
+                saved.rename(source_file)
+            with self.subTest(reason="symlink source parent"):
+                saved = source_dir.with_name("sentinel.saved")
+                source_dir.rename(saved)
+                source_dir.symlink_to(f.source / "deploy")
+                with self.assertRaisesRegex(ValueError, "Untrusted directory"):
+                    f.plan(upload=True)
+                source_dir.unlink()
+                saved.rename(source_dir)
+            with self.subTest(reason="non-regular source file"):
+                saved = source_file.with_name("__init__.py.saved")
+                source_file.rename(saved)
+                source_file.mkdir()
+                with self.assertRaisesRegex(ValueError, "Untrusted installation source"):
+                    f.plan(upload=True)
+                source_file.rmdir()
+                saved.rename(source_file)
+            self.assertEqual(f.calls, [])
 
     def test_roundtrip_all_explicit_modes_preserve_tree_and_new_manifest(self):
         for helper in (False, True):
@@ -400,8 +484,9 @@ class ReinstallTests(unittest.TestCase):
             f = self.fixture(stack)
             source = f.root / "candidate"
             source.mkdir()
+            source.chmod(0o755)
             for name in ("sentinel","deploy"):
-                shutil.copytree(ROOT / name, source / name,ignore=shutil.ignore_patterns("__pycache__"))
+                shutil.copytree(f.source / name, source / name,ignore=shutil.ignore_patterns("__pycache__"))
             (source / "sentinel/checks.py").unlink()
             # Required manifest core files are present, but the actual CLI import
             # cannot load this candidate's runtime dependency. No collection.

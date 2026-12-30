@@ -16,7 +16,49 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: python -m unittest discover -s tests -v
+      - name: Re-run unit suite with runtime umask 0002
+        run: umask 0002 && python -m unittest discover -s tests -v
+      - name: Re-run unit suite with restrictive runtime umask 0077
+        run: umask 0077 && python -m unittest discover -s tests -v
       - run: python -m sentinel --config examples/agent.toml --dry-run --local-only
+
+  checkout-permissions:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test group-writable checkout with runtime umask 0022 and 0002
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree="$RUNNER_TEMP/sentinel-checkout-0002"
+          mkdir -p "$tree"
+          git archive HEAD | tar -x -C "$tree"
+          find "$tree" -type d -exec chmod 0775 {} +
+          find "$tree" -type f -exec chmod g+w {} +
+          test "$(stat -c '%a' "$tree/sentinel")" = 775
+          test "$(stat -c '%a' "$tree/sentinel/__init__.py")" = 664
+          cd "$tree"
+          umask 0022
+          python -m unittest discover -s tests -v
+          umask 0002
+          python -m unittest discover -s tests -v
+      - name: Test restrictive checkout and runtime umask 0077
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree="$RUNNER_TEMP/sentinel-checkout-0077"
+          mkdir -p "$tree"
+          (umask 0077; git archive HEAD | tar -x -C "$tree")
+          find "$tree" -type d -exec chmod 0700 {} +
+          find "$tree" -type f -exec chmod go-rwx {} +
+          test "$(stat -c '%a' "$tree/sentinel")" = 700
+          test "$(stat -c '%a' "$tree/sentinel/__init__.py")" = 600
+          cd "$tree"
+          umask 0077
+          python -m unittest discover -s tests -v
 
   worker:
     runs-on: ubuntu-latest
