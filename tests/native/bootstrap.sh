@@ -1,106 +1,103 @@
 #!/usr/bin/env bash
 set -euo pipefail
-
-# Runs as the ordinary checkout owner. Only pinned, verified archives are
-# extracted by root; no writable checkout Python file is executed as root.
-
-if [[ "$UID" -eq 0 ]]; then
-  echo "Run this bootstrap without sudo; it elevates only for staging and execution." >&2
-  exit 2
-fi
-
-MODE="$1"
-case "$MODE" in
-  rollback|sandbox) ;;
-  *) echo "Usage: bash tests/native/bootstrap.sh {rollback|sandbox}" >&2; exit 2 ;;
-esac
-
-if [[ "$(hostname -s)" != "test01" ]]; then
-  echo "HOLD: this runner is restricted to test01." >&2
-  exit 2
-fi
-
-for directory in /opt /etc /etc/systemd /etc/systemd/system /run /run/lock; do
-  if ! sudo test -d "$directory" || sudo test -L "$directory"; then
-    echo "HOLD: unsafe directory path: $directory" >&2
-    exit 1
-  fi
-  owner="$(sudo /usr/bin/stat -c '%u' "$directory")"
-  mode="$(sudo /usr/bin/stat -c '%a' "$directory")"
-  if [[ "$owner" != "0" ]]; then
-    echo "HOLD: unsafe owner on $directory" >&2
-    exit 1
-  fi
-  if (( (8#$mode & 8#022) != 0 )); then
-    if [[ "$directory" == "/run/lock" ]] && (( (8#$mode & 8#1000) != 0 )); then
-      :
-    else
-      echo "HOLD: unsafe permissions on $directory" >&2
-      exit 1
-    fi
-  fi
-done
+[[ "$UID" -ne 0 ]] || { echo "Run without sudo." >&2; exit 2; }
+[[ "$(uname -s)" == Linux && "$(hostname -s)" == test01 ]] || { echo "HOLD: expected Linux test01." >&2; exit 2; }
+[[ "$(cat /proc/1/comm)" == systemd ]] || { echo "HOLD: systemd must be PID 1." >&2; exit 2; }
+MODE="${1:-}"
+case "$MODE" in rollback|sandbox) ;; *) echo "Usage: bash tests/native/bootstrap.sh {rollback|sandbox}" >&2; exit 2;; esac
+printf 'Disposable test01 only. Type TEST01-NATIVE-ACCEPTANCE to continue: '
+read -r CONSENT
+[[ "$CONSENT" == TEST01-NATIVE-ACCEPTANCE ]] || { echo "HOLD: consent not given."; exit 2; }
 
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-RUNNER_COMMIT="5f577ae1c7c52b5a631750f80d9e20625de26f34"
-RUNNER_TREE="8e197bf52a31c26234a03edea98775b93c6a1b98"
+RUNNER_COMMIT="8838e6dfe998027a1cab017683b44c7acdf1ae4d"
+RUNNER_TREE="dc50db6cc7b86ec2578f2fe32b983ac69b5b2aaa"
 RUNTIME_COMMIT="6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9"
 RUNTIME_TREE="f1cdceea1822f53f9a009a726e7b3a1b20b74101"
 RUNNER_STAGE="/opt/sentinel-alpha3-native-acceptance-runner"
 RUNTIME_STAGE="/opt/sentinel-alpha3-native-acceptance-source"
+LOCK="/run/lock/homelab-sentinel-native-acceptance.lock"
+
+sudo -v
+[[ "$(sudo /usr/bin/id -u)" == 0 && "$(sudo /usr/bin/id -g)" == 0 ]] || { echo "HOLD: privileged staging identity is not root:root." >&2; exit 1; }
+for directory in /opt /etc /etc/systemd /etc/systemd/system /run /run/systemd /run/systemd/system /run/lock /tmp; do
+  sudo test -d "$directory" && ! sudo test -L "$directory" || { echo "HOLD: unsafe parent $directory" >&2; exit 1; }
+  [[ "$(sudo /usr/bin/stat -c '%u' "$directory")" == 0 ]] || { echo "HOLD: non-root parent $directory" >&2; exit 1; }
+  mode="$(sudo /usr/bin/stat -c '%a' "$directory")"
+  if (( (8#$mode & 8#022) != 0 )); then
+    if [[ "$directory" == /run/lock || "$directory" == /tmp ]] && (( (8#$mode & 8#1000) != 0 )); then :;
+    else echo "HOLD: writable parent $directory" >&2; exit 1; fi
+  fi
+done
+if sudo test -L "$LOCK"; then echo "HOLD: lock symlink." >&2; exit 1; fi
+if sudo test -e "$LOCK"; then
+  [[ "$(sudo /usr/bin/stat -c '%u:%g:%h:%a:%F' "$LOCK")" == "0:0:1:600:regular file" ]] || { echo "HOLD: unsafe lock metadata." >&2; exit 1; }
+fi
+sudo /usr/bin/flock -n "$LOCK" /usr/bin/sleep 86400 &
+LOCK_PID=$!
+cleanup_lock() { sudo /usr/bin/kill "$LOCK_PID" 2>/dev/null || true; wait "$LOCK_PID" 2>/dev/null || true; }
+trap cleanup_lock EXIT
+sleep 0.2
+kill -0 "$LOCK_PID" 2>/dev/null || { echo "HOLD: lock busy." >&2; exit 1; }
+sudo test -f "$LOCK" && ! sudo test -L "$LOCK"
+[[ "$(sudo /usr/bin/stat -c '%u:%h:%F' "$LOCK")" == "0:1:regular file" ]] || { echo "HOLD: lock identity changed." >&2; exit 1; }
+sudo /usr/bin/chmod 0600 "$LOCK"
 
 git -C "$ROOT" cat-file -e "$RUNNER_COMMIT^{commit}"
 git -C "$ROOT" cat-file -e "$RUNTIME_COMMIT^{commit}"
-test "$(git -C "$ROOT" rev-parse "$RUNNER_COMMIT^{tree}")" = "$RUNNER_TREE"
-test "$(git -C "$ROOT" rev-parse "$RUNTIME_COMMIT^{tree}")" = "$RUNTIME_TREE"
-
-verify_blob() {
-  local path="$1"
-  local expected="$2"
-  test "$(git -C "$ROOT" rev-parse "$RUNNER_COMMIT:$path")" = "$expected"
-}
-verify_blob tests/native/common.py 7335a037b0b40f149f9a03adddccef19aad34350
-verify_blob tests/native/rollback_runner.py 4229bf3bd30033cd2df7b43119c2de9572c43668
-verify_blob tests/native/sandbox_runner.py a1f2e9eb57b5c698c96537ef10461409c0f7cb70
-verify_blob tests/native/README.md 738ddbc2c52582f35dfe491f44cd98772de6f9fa
-verify_blob tests/test_native_runners.py 1e057f16f7adad7515dd6c5e430f08cbd40b8031
-
-# Refuse symlinks, executable surprises and non-regular entries in either
-# pinned archive. Git tree modes are checked before privileged extraction.
-git -C "$ROOT" ls-tree -r "$RUNNER_COMMIT" -- tests/native |
-  awk '$1 != "100644" && $1 != "100755" { bad=1 } END { exit bad }'
-git -C "$ROOT" ls-tree -r "$RUNTIME_COMMIT" |
-  awk '$1 != "100644" && $1 != "100755" { bad=1 } END { exit bad }'
-
+[[ "$(git -C "$ROOT" rev-parse "$RUNNER_COMMIT^{tree}")" == "$RUNNER_TREE" ]]
+[[ "$(git -C "$ROOT" rev-parse "$RUNTIME_COMMIT^{tree}")" == "$RUNTIME_TREE" ]]
 for path in "$RUNNER_STAGE" "$RUNTIME_STAGE"; do
-  if sudo test -e "$path" || sudo test -L "$path"; then
-    echo "HOLD: pinned staging path already exists: $path" >&2
-    exit 1
-  fi
+  if sudo test -e "$path" || sudo test -L "$path"; then echo "HOLD: stage exists, preserving: $path" >&2; exit 1; fi
 done
+sudo /usr/bin/mkdir -m 0755 -- "$RUNNER_STAGE"
+sudo /usr/bin/mkdir -m 0755 -- "$RUNTIME_STAGE"
 
-sudo /usr/bin/install -d -o root -g root -m 0755 "$RUNNER_STAGE" "$RUNTIME_STAGE"
-
-git -C "$ROOT" archive "$RUNNER_COMMIT" tests/native |
-  sudo /usr/bin/tar -x --no-same-owner --no-same-permissions --strip-components=2 -C "$RUNNER_STAGE"
-
-git -C "$ROOT" archive "$RUNTIME_COMMIT" |
-  sudo /usr/bin/tar -x --no-same-owner --no-same-permissions -C "$RUNTIME_STAGE"
-
-sudo /usr/bin/chown -R root:root "$RUNNER_STAGE" "$RUNTIME_STAGE"
-sudo /usr/bin/find "$RUNNER_STAGE" "$RUNTIME_STAGE" -type d -exec /usr/bin/chmod 0755 {} +
-sudo /usr/bin/find "$RUNNER_STAGE" "$RUNTIME_STAGE" -type f -exec /usr/bin/chmod 0644 {} +
-
-printf '%s\n%s\n' "$RUNNER_COMMIT" "$RUNNER_TREE" |
-  sudo /usr/bin/tee "$RUNNER_STAGE/.native-runner-pin" >/dev/null
-printf '%s\n%s\n' "$RUNTIME_COMMIT" "$RUNTIME_TREE" |
-  sudo /usr/bin/tee "$RUNTIME_STAGE/.native-runtime-pin" >/dev/null
-sudo /usr/bin/chmod 0600 "$RUNNER_STAGE/.native-runner-pin" "$RUNTIME_STAGE/.native-runtime-pin"
-
-case "$MODE" in
-  rollback) ENTRY="$RUNNER_STAGE/rollback_runner.py" ;;
-  sandbox) ENTRY="$RUNNER_STAGE/sandbox_runner.py" ;;
-esac
-
-echo "Pinned runner and runtime staged root-owned; starting $MODE acceptance."
+stage_tree() {
+  local commit="$1" prefix="$2" destination="$3" manifest_name="$4"
+  local record meta path mode type sha size rel target parent actual
+  local manifest="COMMIT\t$commit\n"
+  if [[ "$prefix" == "." ]]; then manifest+="TREE\t$RUNTIME_TREE\n"; else manifest+="TREE\t$RUNNER_TREE\n"; fi
+  local count=0 total=0
+  while IFS= read -r -d '' record; do
+    meta="${record%%$'\t'*}"
+    path="${record#*$'\t'}"
+    read -r mode type sha <<< "$meta"
+    [[ "$type" == blob && ( "$mode" == 100644 || "$mode" == 100755 ) ]] || { echo "HOLD: non-regular Git entry." >&2; return 1; }
+    [[ "$path" != /* && "$path" != *$'\n'* && "$path" != *$'\t'* && "$path" != *'\\'* ]] || { echo "HOLD: non-canonical Git path." >&2; return 1; }
+    [[ "/$path/" != *"/../"* && "/$path/" != *"/./"* ]] || { echo "HOLD: traversal path." >&2; return 1; }
+    if [[ "$prefix" != "." ]]; then
+      [[ "$path" == "$prefix/"* ]] || continue
+      rel="${path#"$prefix/"}"
+      case "$rel" in common.py|rollback_runner.py|sandbox_runner.py) ;; *) continue;; esac
+    else
+      case "$path" in
+        deploy/install.py|deploy/systemd/homelab-sentinel-oss.service|deploy/systemd/homelab-sentinel-oss.timer|deploy/systemd/homelab-sentinel-oss-helper.service|deploy/systemd/homelab-sentinel-oss-helper.timer|deploy/systemd/upload.conf.example|sentinel/*.py) ;;
+        *) continue;;
+      esac
+      rel="$path"
+    fi
+    size="$(git -C "$ROOT" cat-file -s "$sha")"
+    (( size <= 4194304 )) || { echo "HOLD: oversized blob." >&2; return 1; }
+    total=$((total + size)); count=$((count + 1))
+    (( total <= 33554432 && count <= 160 )) || { echo "HOLD: staging budget exceeded." >&2; return 1; }
+    target="$destination/$rel"; parent="$(dirname "$target")"
+    [[ "$parent" == "$destination" ]] || sudo /usr/bin/mkdir -p -m 0755 -- "$parent"
+    git -C "$ROOT" cat-file blob "$sha" | sudo /usr/bin/dd of="$target" oflag=excl status=none
+    sudo /usr/bin/chmod 0644 -- "$target"
+    actual="$(git hash-object "$target")"
+    [[ "$actual" == "$sha" ]] || { echo "HOLD: staged blob mismatch." >&2; return 1; }
+    [[ "$(sudo /usr/bin/stat -c '%u:%g:%h:%a:%F' "$target")" == "0:0:1:644:regular file" ]] || { echo "HOLD: staged file metadata mismatch." >&2; return 1; }
+    manifest+="FILE\t$rel\t$sha\t$size\n"
+  done < <(git -C "$ROOT" ls-tree -r -z --full-tree "$commit")
+  if [[ "$prefix" == "." ]]; then (( count == 16 )) || { echo "HOLD: runtime manifest incomplete." >&2; return 1; }; else (( count == 3 )) || { echo "HOLD: runner manifest incomplete." >&2; return 1; }; fi
+  printf '%b' "$manifest" | sudo /usr/bin/dd of="$destination/$manifest_name" oflag=excl status=none
+  sudo /usr/bin/chmod 0600 "$destination/$manifest_name"
+}
+stage_tree "$RUNNER_COMMIT" "tests/native" "$RUNNER_STAGE" ".native-manifest"
+stage_tree "$RUNTIME_COMMIT" "." "$RUNTIME_STAGE" ".native-manifest"
+for manifest in "$RUNNER_STAGE/.native-manifest" "$RUNTIME_STAGE/.native-manifest"; do
+  [[ "$(sudo /usr/bin/stat -c '%u:%g:%h:%a:%F' "$manifest")" == "0:0:1:600:regular file" ]]
+done
+case "$MODE" in rollback) ENTRY="$RUNNER_STAGE/rollback_runner.py";; sandbox) ENTRY="$RUNNER_STAGE/sandbox_runner.py";; esac
 sudo /usr/bin/python3 -I -B "$ENTRY" --confirm-disposable-test01

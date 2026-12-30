@@ -14,10 +14,10 @@ if Path(__file__).resolve().parent != RUNNER_STAGE or os.geteuid() != 0:
 sys.path.insert(0, str(RUNNER_STAGE))
 
 from common import (
-    APP, ETC, STAGE, UNITS, ExclusiveLock, InjectedFailure, SafetyError,
+    APP, ETC, STAGE, UNITS, InjectedFailure, SafetyError,
     assert_absent, assert_file, assert_initially_clean, assert_uninstalled,
     configure_synthetic_upload, host_guard, load_installer, remove_generated_tree,
-    remove_retained_config, retained_snapshot, verify_staged_sources,
+    compare_retained_snapshot, remove_retained_config, retained_snapshot, verify_staged_sources, write_safe_diagnostic,
 )
 
 
@@ -25,15 +25,43 @@ def managed_snapshot(files):
     expected_paths = set(files)
     for path, expected in files.items():
         info = os.lstat(path)
-        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0:
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0 or info.st_nlink != 1:
             raise SafetyError("Managed file identity mismatch")
         if stat.S_IMODE(info.st_mode) != 0o644 or path.read_bytes() != expected:
             raise SafetyError("Managed file content or mode mismatch")
     package = APP / "sentinel"
+    for directory in (APP, package):
+        di = os.lstat(directory)
+        if not stat.S_ISDIR(di.st_mode) or di.st_uid != 0 or di.st_gid != 0 or stat.S_IMODE(di.st_mode) != 0o755:
+            raise SafetyError("Managed directory identity or mode mismatch")
     if set(package.iterdir()) != {p for p in expected_paths if p.parent == package}:
         raise SafetyError("Unexpected installed package entries")
     if set(APP.iterdir()) != {package, APP / "install-manifest.json"}:
         raise SafetyError("Unexpected application directory entries")
+    if os.path.lexists(ETC):
+        di = os.lstat(ETC)
+        if not stat.S_ISDIR(di.st_mode) or di.st_uid != 0 or di.st_gid != 0 or stat.S_IMODE(di.st_mode) != 0o755:
+            raise SafetyError("Configuration directory identity mismatch")
+        expected_etc = {ETC / "agent.toml"}
+        if UNITS / "homelab-sentinel-oss.service.d" / "10-upload.conf" in expected_paths:
+            expected_etc.add(ETC / "write-token")
+        if set(ETC.iterdir()) != expected_etc:
+            raise SafetyError("Configuration directory inventory mismatch")
+        config_info = os.lstat(ETC / "agent.toml")
+        if not stat.S_ISREG(config_info.st_mode) or config_info.st_uid != 0 or config_info.st_gid != 0 or config_info.st_nlink != 1 or stat.S_IMODE(config_info.st_mode) != 0o644:
+            raise SafetyError("Configuration file identity mismatch")
+        if ETC / "write-token" in expected_etc:
+            token_info = os.lstat(ETC / "write-token")
+            if not stat.S_ISREG(token_info.st_mode) or token_info.st_uid != 0 or token_info.st_gid != 0 or token_info.st_nlink != 1 or stat.S_IMODE(token_info.st_mode) != 0o600:
+                raise SafetyError("Upload source credential identity mismatch")
+    dropin_dir = UNITS / "homelab-sentinel-oss.service.d"
+    dropin = dropin_dir / "10-upload.conf"
+    if dropin in expected_paths:
+        di = os.lstat(dropin_dir)
+        if not stat.S_ISDIR(di.st_mode) or di.st_uid != 0 or di.st_gid != 0 or stat.S_IMODE(di.st_mode) != 0o755 or set(dropin_dir.iterdir()) != {dropin}:
+            raise SafetyError("Upload drop-in directory inventory mismatch")
+    elif os.path.lexists(dropin_dir):
+        raise SafetyError("Unexpected upload drop-in directory")
 
 
 class PostReloadInjector:
@@ -88,6 +116,7 @@ def rollback_upload(installer):
     installer.install(files)
     installer.check_stopped_units(files)
     installer.upload_preflight("acceptance-01")
+    retained_before = retained_snapshot()
     old = (ETC / "agent.toml").read_bytes()
     new = installer.upload_config("acceptance-01", "https://acceptance.invalid")
     token = installer.token_bytes("0" * 64)
@@ -116,12 +145,14 @@ def rollback_upload(installer):
     )
     if (ETC / "agent.toml").read_bytes() != old or manifest.read_bytes() != old_manifest:
         raise SafetyError("Upload rollback did not restore original configuration bytes")
+    compare_retained_snapshot(retained_before, retained_snapshot(), ignore_inode_paths={"agent.toml"})
+    managed_snapshot(files)
     assert_absent((ETC / "write-token", UNITS / (installer.SERVICE + ".d")))
     installer.check_stopped_units(files, runner=installer.run)
     raw, old_inventory = installer.uninstall_preflight("acceptance-01")
     installer.uninstall_installation(raw, old_inventory)
     assert_uninstalled(installer)
-    remove_retained_config()
+    remove_retained_config(retained_before, ignore_inode_paths={"agent.toml"})
 
 
 def rollback_reinstall(installer):
@@ -165,9 +196,17 @@ def rollback_reinstall(installer):
     assert_uninstalled(installer)
     if retained_snapshot() != before:
         raise SafetyError("Reinstall rollback changed retained files or metadata")
+    fixture_expected = before["operator-fixture/note"]
+    fixture_info = os.lstat(fixture)
+    if ("file", fixture.read_bytes(), fixture_info.st_uid, fixture_info.st_gid,
+            stat.S_IMODE(fixture_info.st_mode), fixture_info.st_dev, fixture_info.st_ino,
+            fixture_info.st_nlink) != fixture_expected:
+        raise SafetyError("Synthetic retained fixture changed; preserving evidence")
+    cleanup_expected = {key: value for key, value in before.items()
+                        if key not in ("operator-fixture", "operator-fixture/note")}
     os.unlink(fixture)
     os.rmdir(fixture_dir)
-    remove_retained_config()
+    remove_retained_config(cleanup_expected)
 
 
 def main():
@@ -175,28 +214,32 @@ def main():
     parser.add_argument("--confirm-disposable-test01", action="store_true")
     args = parser.parse_args()
     host_guard(args.confirm_disposable_test01)
-    with ExclusiveLock():
-        verify_staged_sources(Path(__file__))
-        installer = load_installer(STAGE)
+    verify_staged_sources(Path(__file__))
+    installer = load_installer(STAGE)
+    try:
+        assert_initially_clean(installer)
+        print("HOST GUARD: PASS (test01)")
+        print("PINNED RUNTIME: PASS (6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9)")
+        rollback_fresh(installer)
+        print("ROLLBACK FRESH INSTALL: PASS")
+        rollback_upload(installer)
+        print("ROLLBACK UPLOAD ONBOARDING: PASS")
+        rollback_reinstall(installer)
+        print("ROLLBACK REINSTALL: PASS")
+        assert_uninstalled(installer)
+        remove_generated_tree(STAGE)
+        remove_generated_tree(RUNNER_STAGE)
+        print("CLEANUP: PASS")
+        print("RESULT: PASS (native managed-path rollback; normal exception only)")
+    except BaseException as exc:
         try:
-            assert_initially_clean(installer)
-            print("HOST GUARD: PASS (test01)")
-            print("PINNED RUNTIME: PASS (6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9)")
-            rollback_fresh(installer)
-            print("ROLLBACK FRESH INSTALL: PASS")
-            rollback_upload(installer)
-            print("ROLLBACK UPLOAD ONBOARDING: PASS")
-            rollback_reinstall(installer)
-            print("ROLLBACK REINSTALL: PASS")
-            assert_uninstalled(installer)
-            remove_generated_tree(STAGE)
-            remove_generated_tree(RUNNER_STAGE)
-            print("CLEANUP: PASS")
-            print("RESULT: PASS (native managed-path rollback; normal exception only)")
-        except BaseException as exc:
-            print(f"RESULT: HOLD ({type(exc).__name__}); state and diagnostics preserved", file=sys.stderr)
-            raise
+            write_safe_diagnostic("rollback", exc)
+        except OSError:
+            pass
+        print(f"RESULT: HOLD (failure class {type(exc).__name__}); state and evidence preserved", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())
