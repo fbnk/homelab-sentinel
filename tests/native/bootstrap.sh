@@ -33,12 +33,12 @@ if sudo test -L "$LOCK"; then echo "HOLD: lock symlink." >&2; exit 1; fi
 if sudo test -e "$LOCK"; then
   [[ "$(sudo /usr/bin/stat -c '%u:%g:%h:%a:%F' "$LOCK")" == "0:0:1:600:regular file" ]] || { echo "HOLD: unsafe lock metadata." >&2; exit 1; }
 fi
-sudo /usr/bin/flock -n "$LOCK" /usr/bin/sleep 86400 &
+sudo /usr/bin/flock --no-fork -n "$LOCK" /usr/bin/sleep 86400 &
 LOCK_PID=$!
 cleanup_lock() { sudo /usr/bin/kill "$LOCK_PID" 2>/dev/null || true; wait "$LOCK_PID" 2>/dev/null || true; }
 trap cleanup_lock EXIT
 sleep 0.2
-kill -0 "$LOCK_PID" 2>/dev/null || { echo "HOLD: lock busy." >&2; exit 1; }
+sudo /usr/bin/kill -0 "$LOCK_PID" 2>/dev/null || { echo "HOLD: lock busy." >&2; exit 1; }
 sudo test -f "$LOCK" && ! sudo test -L "$LOCK"
 [[ "$(sudo /usr/bin/stat -c '%u:%h:%F' "$LOCK")" == "0:1:regular file" ]] || { echo "HOLD: lock identity changed." >&2; exit 1; }
 sudo /usr/bin/chmod 0600 "$LOCK"
