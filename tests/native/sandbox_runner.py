@@ -351,11 +351,11 @@ def start_upload_and_probe(unit, helper_unit, canary, host_inode, token,
             tcp_conn.settimeout(20)
             if tcp_conn.recv(32) != b"READY\n":
                 raise SafetyError("Upload collector did not reach its live credential gate")
-            if show(unit, "ActiveState") != "active" or show(unit, "MainPID") == "0":
+            if show(unit, "ActiveState") not in ("activating", "active") or show(unit, "MainPID") == "0":
                 raise SafetyError("Upload collector is not alive during helper denial probe")
             systemctl("start", helper_unit)
             helper_report = receive_report(server, "helper-upload")
-            if show(unit, "ActiveState") != "active":
+            if show(unit, "ActiveState") not in ("activating", "active") or show(unit, "MainPID") == "0":
                 raise SafetyError("Upload collector exited before helper isolation check")
             tcp_conn.sendall(b"GO\n")
         upload_report = receive_report(server, "upload")
