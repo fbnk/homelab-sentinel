@@ -331,7 +331,7 @@ def main():
     try: op.run_all()
     except KeyboardInterrupt:
         print("INTERRUPTED: stopping alerts/Cron.",file=sys.stderr)
-        if op.started is not None: op.stop()
+        if op.worker_created and op.cfg.exists(): op.stop()
         if op.kv_created and not op.stop_error and not op.cleanup_attempted:
             try: op.cleanup()
             except Exception as e: print("CLEANUP HOLD:",e,file=sys.stderr)
@@ -339,7 +339,7 @@ def main():
         return 2
     except Exception as e:
         print("HOLD:",e,file=sys.stderr)
-        if op.started is not None and not op.stop_done.is_set(): op.stop()
+        if op.worker_created and op.cfg.exists() and not op.stop_done.is_set(): op.stop()
         if op.kv_created and not op.stop_error and not op.cleanup_attempted:
             try: op.cleanup()
             except Exception as ce: print("CLEANUP HOLD:",ce,file=sys.stderr)
