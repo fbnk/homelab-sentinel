@@ -54,7 +54,8 @@ def command(args, timeout=5):
     return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
 
 
-def dns_local(server, domain):
+def dns_local(server, domain, expected_ipv4=None):
+    expected = str(ipaddress.IPv4Address(expected_ipv4)) if expected_ipv4 is not None else None
     dig = shutil.which("dig")
     if not dig:
         return None
@@ -64,7 +65,8 @@ def dns_local(server, domain):
             return False
         for line in result.stdout.splitlines():
             try:
-                if ipaddress.ip_address(line.strip()).version == 4:
+                address = ipaddress.ip_address(line.strip())
+                if address.version == 4 and (expected is None or str(address) == expected):
                     return True
             except ValueError:
                 continue

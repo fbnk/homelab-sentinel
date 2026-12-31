@@ -170,13 +170,14 @@ class Config:
     dns_monitor: DNSMonitor = DNSMonitor()
     recovery: Recovery = Recovery()
     transport: Transport = Transport()
+    expected_ipv4: str | None = None
 
 
 def load_config(path: Path) -> Config:
     with path.open("rb") as f:
         raw = tomllib.load(f)
     sections = {"agent": {"name"}, "system": {"cpu_sample_seconds", "disk_path"},
-                "dns": {"enabled", "server", "name", "vip"},
+                "dns": {"enabled", "server", "name", "expected_ipv4", "vip"},
                 "storage": {"nfs_mounts", "tcp_host", "tcp_ports"},
                 "prometheus": {"enabled", "url", "cpu_query", "ram_query"},
                 "sysstat": {"enabled", "directory"},
@@ -207,6 +208,14 @@ def load_config(path: Path) -> Config:
     domain = d.get("name", "example.org")
     if not isinstance(domain, str) or not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\.?", domain):
         raise ValueError("dns.name must be a DNS name")
+    expected_ipv4 = d.get("expected_ipv4")
+    if expected_ipv4 is not None:
+        if not isinstance(expected_ipv4, str):
+            raise ValueError("dns.expected_ipv4 must be an IPv4 address")
+        try:
+            expected_ipv4 = str(ipaddress.IPv4Address(expected_ipv4))
+        except ipaddress.AddressValueError:
+            raise ValueError("dns.expected_ipv4 must be an IPv4 address") from None
     vip = d.get("vip")
     if vip is not None:
         if not isinstance(vip, str):
@@ -273,7 +282,7 @@ def load_config(path: Path) -> Config:
     if instance is not None and (not isinstance(instance, str) or not instance or len(instance) > 256):
         raise ValueError("Invalid cAdvisor instance")
     return Config(name=name, cpu_sample_seconds=float(seconds), disk_path=disk, dns_enabled=enabled,
-                  dns_server=server, dns_name=domain, vip=vip, nfs_mounts=tuple(mounts),
+                  dns_server=server, dns_name=domain, expected_ipv4=expected_ipv4, vip=vip, nfs_mounts=tuple(mounts),
                   tcp_host=host, tcp_ports=tuple(ports), prometheus_enabled=prometheus_enabled,
                   prometheus_url=url.rstrip("/"), prometheus_cpu_query=cpu_query,
                   prometheus_ram_query=ram_query, sysstat_enabled=sysstat_enabled,

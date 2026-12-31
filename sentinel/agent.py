@@ -38,7 +38,10 @@ def collect(config, local_only=False):
                 config, providers.Prometheus(config.prometheus_url), int(time.time()))
     infrastructure = {}
     if config.dns_enabled:
-        infrastructure["dns_local"] = None if local_only else checks.dns_local(config.dns_server, config.dns_name)
+        infrastructure["dns_local"] = (
+            None if local_only else
+            checks.dns_local(config.dns_server, config.dns_name, config.expected_ipv4)
+        )
     if config.vip is not None:
         infrastructure["vip_present"] = None if local_only else checks.vip_present(config.vip)
     if config.nfs_mounts:
