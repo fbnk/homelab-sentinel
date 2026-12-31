@@ -575,7 +575,7 @@ class NativeRunnerSourceTests(unittest.TestCase):
         self.assertIsNotNone(producer_manifest, "producer manifest must be a literal immutable table")
         self.assertEqual(
             producer_manifest,
-            [(blob, size) for _, blob, size in expected],
+            tuple((blob, size) for _, blob, size in expected),
             "unprivileged producer and root stager must have identical ordered blob/size pins",
         )
 
