@@ -269,7 +269,7 @@ class Operator:
         if input("Reconfirm Logs quota/retention (LOGS): ").strip()!="LOGS": raise Hold("Logs reserve not reconfirmed.")
         self.quota_gate("Immediate pre-Cron quota gate")
         if input(f"Start bounded #9 live test (START {self.run}): ").strip()!=f"START {self.run}": raise Hold("Live start not authorized.")
-        self.accept(); self.stop(); self.cleanup
+        self.accept(); self.stop(); self.cleanup()
 
 def emergency(path,w):
     p=Path(path).expanduser().resolve()
