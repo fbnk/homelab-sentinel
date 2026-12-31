@@ -413,11 +413,11 @@ class NativeRunnerSourceTests(unittest.TestCase):
         source = (NATIVE / "bootstrap.sh").read_text()
         stager, _ = self.extract_root_stager()
         self.assertIn("TEST01-NATIVE-ACCEPTANCE", source)
-        self.assertIn('RUNNER_COMMIT = "1a3082973577ee833a1fa215fe0cfed56ab04661"', stager)
-        self.assertIn('RUNNER_TREE = "ebe12da1baf54ba446988d98e8c8a6188ac43301"', stager)
+        self.assertIn('RUNNER_COMMIT = "085abf8708e41fadb6c3261c463dcb2efbf69819"', stager)
+        self.assertIn('RUNNER_TREE = "7805fd98e66145be17144c755da7d8ab8ed7dff3"', stager)
         self.assertIn('("common.py", "bc81cc9b7d7364d67217ebc7ad496e0ecd1cb9c4", 37683)', stager)
         self.assertIn('("rollback_runner.py", "836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749)', stager)
-        self.assertIn('("sandbox_runner.py", "7a601fb9197311dfbfe113719fc09411e6b6245e", 51075)', stager)
+        self.assertIn('("sandbox_runner.py", "0cffe2dec083035304211cf2d69947753861ff73", 51298)', stager)
         self.assertIn("RUNTIME_COMMIT =", stager)
         self.assertIn("RUNTIME_TREE =", stager)
         self.assertIn("len(RUNNER) == 3", stager)
@@ -702,7 +702,7 @@ class NativeDiagnosticSafetyTests(unittest.TestCase):
             'set_diagnostic_context("MANAGER", "EXECSTART_READBACK")',
             'set_diagnostic_context("AUTH", "PEER_IDENTITY")',
             'set_diagnostic_context("REPORT", "PROBE_FRAME")',
-            'set_diagnostic_context("REPORT", "PROBE_PAYLOAD")',
+            'set_diagnostic_context("PROBE", probe_check)',
             'set_diagnostic_context("ACK", "ACK_SEND")',
             'set_diagnostic_context("INACTIVE", "INACTIVE_SUCCESS")',
             'set_diagnostic_context("CLEANUP", "FIXTURE_CLEANUP")',
