@@ -701,14 +701,14 @@ class NativeDiagnosticSafetyTests(unittest.TestCase):
         for marker in (
             'set_diagnostic_context("MANAGER", "EXECSTART_READBACK")',
             'set_diagnostic_context("AUTH", "PEER_IDENTITY")',
-            'set_diagnostic_context("REPORT", "PROBE_FRAME")',
+            'set_diagnostic_context("PARSER", "PROBE_FRAME")',
             'set_diagnostic_context("PROBE", probe_check)',
             'set_diagnostic_context("ACK", "ACK_SEND")',
             'set_diagnostic_context("INACTIVE", "INACTIVE_SUCCESS")',
             'set_diagnostic_context("CLEANUP", "FIXTURE_CLEANUP")',
         ):
             self.assertIn(marker, source)
-        self.assertIn("failure_class=failure_class", source)
+        self.assertIn("failure_class={failure_class}", source)
         self.assertNotIn("str(exc)", source)
         self.assertNotIn("repr(exc)", source)
         self.assertNotIn("exc.args", source)
