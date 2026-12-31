@@ -9,6 +9,8 @@ disk_path = "/"
 enabled = false
 server = "127.0.0.1"
 name = "example.org"
+# Optional: require this exact IPv4 address in the A response.
+# expected_ipv4 = "192.0.2.53"
 # vip = "192.0.2.10"
 
 [storage]

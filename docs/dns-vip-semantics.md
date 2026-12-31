@@ -9,15 +9,22 @@ failover test.
 The collector reports direct local observations in `infrastructure`:
 
 - `vip_present`: whether the configured IPv4 VIP is present on this host.
-- `dns_local`: whether the configured resolver returned at least one IPv4
-  address in the configured domain's A-query response. The current probe
-  accepts any IPv4 answer; it does **not** compare the answer with a configured
-  expected VIP address.
+- `dns_local`: whether the configured resolver returned an IPv4 address in
+  the configured domain's A-query response. By default, the probe accepts any
+  IPv4 answer and preserves the historical behavior.
+- Optional `[dns].expected_ipv4` configures one exact IPv4 address to require
+  in that A response. When set, the probe is true only if the response contains
+  that address; a different or missing IPv4 answer is false. The setting is
+  strictly validated as IPv4 during configuration loading. It is independent
+  of `[dns].vip`: the expected DNS answer is not inferred from the local VIP.
+  The configured address is used only for the local comparison. It is not
+  included in the snapshot, wire schema, or logs.
 - `keepalived`: whether the configured Keepalived service is active.
 
 Each value is boolean when observed and `null` when unavailable. In local-only
-mode, network-dependent DNS and VIP observations remain unknown. Missing
-fields are also unknown, never an implicit false or success.
+mode, network-dependent DNS and VIP observations remain unknown, including when
+an expected DNS address is configured. Missing fields are also unknown, never
+an implicit false or success.
 
 The optional watchdog adds per-host `dns_monitor` target status and
 `dns_ipv4`, `dns_ipv6`, `filter_ipv4`, `filter_ipv6`, `dns_owner` and
