@@ -2,7 +2,7 @@
 // remains usable without Durable Objects or scheduled notifications.
 import {DurableObject} from "cloudflare:workers";
 import {handle} from "./index.mjs";
-import {runAlertCycle} from "./alert-cycle.mjs";
+import {runAlertCycle, validState} from "./alert-cycle.mjs";
 import {pushoverSettings} from "./pushover.mjs";
 import {runScheduled, diagnostic} from "./scheduler.mjs";
 
@@ -41,20 +41,28 @@ export class AlertCoordinator extends DurableObject {
         mark("credentials_check");
         pushoverSettings(this.env);
         mark("state_read");
-        // Read-only: expose only whether a persisted incident is active.
+        // Validate with the exact policy validator used by alert processing.
+        // The probe is only an evidence path; it never repairs or advances state.
         const saved=await this.storage.get("alert-state-v1");
-        if (saved===undefined) {
+        const members=JSON.parse(this.env.DNS_HOSTS??"[]");
+        if (!validState(saved,status,[...members].sort(),now)) {
+          mark("probe_state_invalid");
+          throw Error("Invalid alert state");
+        }
+        const active=Object.entries(saved.rows).filter(([,row])=>row.active);
+        if (active.length===0) {
           mark("probe_state_inactive");
         } else {
-          const rows=saved && typeof saved==="object" && !Array.isArray(saved) ? saved.rows : null;
-          if (saved.version!==1 || !rows || typeof rows!=="object" || Array.isArray(rows) ||
-              !Object.values(rows).every(row=>row && typeof row==="object" &&
-                !Array.isArray(row) && typeof row.active==="boolean")) {
+          const [key]=active[0];
+          const host=key.endsWith(":heartbeat") ? key.slice(0,-":heartbeat".length) : null;
+          const exactHeartbeat=active.length===1 && Object.keys(status.hosts).length===2 &&
+            host!==null && status.hosts[host]?.state==="stale" &&
+            Object.entries(saved.rows).every(([rowKey,row])=>row.active===(rowKey===key));
+          if (!exactHeartbeat) {
             mark("probe_state_invalid");
-            throw Error("Invalid alert state");
+            throw Error("Unexpected active incident state");
           }
-          mark(Object.values(rows).some(row=>row.active) ?
-            "probe_state_active" : "probe_state_inactive");
+          mark("probe_state_active");
         }
         mark("probe_ok");
         return new Response(null,{status:204});
