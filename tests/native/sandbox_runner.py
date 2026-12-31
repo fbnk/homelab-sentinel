@@ -619,6 +619,7 @@ def run_oneshot(unit, role, canary, host_tmp_record, host_inode, baseline):
             "--host-net-inode", str(host_inode), "--result-socket", str(socket_path)]
     override = override_snapshot = expected_argv = None
     pid = invocation = None
+    primary_context = None
     try:
         set_diagnostic_context("START", "OVERRIDE_CREATE")
         override, override_snapshot, expected_argv = install_override(unit, role, nonce, args)
@@ -641,6 +642,7 @@ def run_oneshot(unit, role, canary, host_tmp_record, host_inode, baseline):
         return override, override_snapshot
     except BaseException:
         primary = sys.exc_info()[1]
+        primary_context = get_diagnostic_context()[:2]
         if pid is not None and invocation is not None:
             try:
                 stop_own_invocation(unit, pid, invocation)
@@ -656,6 +658,8 @@ def run_oneshot(unit, role, canary, host_tmp_record, host_inode, baseline):
                 set_secondary_diagnostic("CLEANUP", "RESULT_SOCKET_CLEANUP")
             else:
                 raise
+        if active_error and primary_context is not None:
+            set_diagnostic_context(*primary_context)
 
 
 def assert_credential_host_control(token):
@@ -696,6 +700,7 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
     upload_pid = upload_invocation = None
     helper_pid = helper_invocation = None
     sequence = UploadHelperSequence()
+    primary_context = None
     deadline = time.monotonic() + 80
     def remaining():
         value = deadline - time.monotonic()
@@ -784,6 +789,7 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
         if upload_conn is not None:
             upload_conn.close()
         primary = sys.exc_info()[1]
+        primary_context = get_diagnostic_context()[:2]
         stop_errors = attempt_owned_stops(
             (
                 (helper_unit, helper_pid, helper_invocation),
@@ -806,11 +812,14 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
                 remove_result_socket(server_obj, socket_path_obj, socket_snapshot_obj)
             except BaseException:
                 socket_errors.append(socket_path_obj.name)
+        active_error = sys.exc_info()[0] is not None
         if socket_errors:
-            if sys.exc_info()[0] is not None:
+            if active_error:
                 set_secondary_diagnostic("CLEANUP", "RESULT_SOCKET_CLEANUP")
             else:
                 raise SafetyError("One or more owned result sockets could not be safely removed")
+        if active_error and primary_context is not None:
+            set_diagnostic_context(*primary_context)
 
 
 def remove_overrides(records, baselines):
