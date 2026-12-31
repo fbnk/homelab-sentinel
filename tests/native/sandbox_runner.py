@@ -665,7 +665,10 @@ def run_oneshot(unit, role, canary, host_tmp_record, host_inode, baseline):
             else:
                 raise
         if active_error and primary_context is not None:
+            secondary_context = get_diagnostic_context()[2]
             set_diagnostic_context(*primary_context)
+            if secondary_context is not None:
+                set_secondary_diagnostic(*secondary_context)
 
 
 def assert_credential_host_control(token):
@@ -825,7 +828,10 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
             else:
                 raise SafetyError("One or more owned result sockets could not be safely removed")
         if active_error and primary_context is not None:
+            secondary_context = get_diagnostic_context()[2]
             set_diagnostic_context(*primary_context)
+            if secondary_context is not None:
+                set_secondary_diagnostic(*secondary_context)
 
 
 def remove_overrides(records, baselines):
