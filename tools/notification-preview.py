@@ -84,7 +84,7 @@ class Operator:
         except Exception: data=None
         if isinstance(data,dict): data=data.get("result",data.get("namespaces"))
         if isinstance(data,list):
-            a=[x for x in data if isinstance(x,dict) and x.get("id")==self.kv_id]
+            a=[x for x in data if isinstance(x,dict) and x.get("id")==self.kv_id and x.get("title")==self.kvslug]
             if len(a)>1: raise Hold("Duplicate KV ID in inventory; refusing deletion.")
             return bool(a)
         output=p.stdout.decode(errors="replace")
@@ -130,6 +130,7 @@ class Operator:
         p=self.cmd(["kv","namespace","list","--json","--config",self.cfg],timeout=60)
         try: rows=json.loads(p.stdout)
         except Exception: raise Hold("KV inventory not JSON.")
+        if isinstance(rows,dict): rows=rows.get("result",rows.get("namespaces"))
         if not isinstance(rows,list): raise Hold("KV inventory shape unexpected.")
         found=[x for x in rows if x.get("id")==self.kv_id and x.get("title")==self.kvslug]
         if len(found)!=1: raise Hold("Exact existing KV title+ID not found.")
@@ -200,8 +201,12 @@ class Operator:
             time.sleep(60)
         raise Hold("No healthy Cron cycle in 15 minutes.")
     def accept(self):
-        self.started=time.monotonic(); self.deploy_state(True,True)
+        self.started=time.monotonic(); self.deploy_state(False,True)
         self.timer=threading.Timer(max(0,55*60-(time.monotonic()-self.started)),self.stop,kwargs={"automatic":True}); self.timer.daemon=True; self.timer.start()
+        print("First Cron probe must construct the DO before incident persistence. Dashboard: confirm constructed + state_read/probe_state_invalid; no state_write/delivery_start.")
+        if input(f"Confirm pre-persistence Constructor observed (PRE-PERSIST {self.run}): ").strip()!=f"PRE-PERSIST {self.run}": raise Hold("Pre-persistence constructor evidence missing.")
+        self.record("constructor_before_persistence",operator_confirmed=True)
+        self.deploy_state(True,True)
         self.wait_healthy(); self.wait("node-a","stale",self.started+30*60)
         if input(f"Confirm exactly one real Pushover ALERT | node-a | Heartbeat (PUSH-ALERT {self.run}): ").strip()!=f"PUSH-ALERT {self.run}": raise Hold("Real alert push not confirmed.")
         self.record("alert_push",actual_device_push=True,count=1); time.sleep(125)
@@ -259,7 +264,7 @@ class Operator:
         self.preflight(); self.create(); self.secrets()
         if input(f"Temporarily enable this Worker's authenticated workers.dev endpoint (ENABLE-WORKERSDEV {self.run}): ").strip()!=f"ENABLE-WORKERSDEV {self.run}": raise Hold("workers.dev exposure not authorized.")
         self.config(alerts=False,cron=False,workers_dev=True); output=self.deploy()
-        urls=re.findall(r"https://[A-Za-z0-9.-]+\\.workers\\.dev",output)
+        urls=re.findall(r"https://[A-Za-z0-9.-]+\.workers\.dev",output)
         candidate=urls[0] if len(set(urls))==1 else input("Paste exact workers.dev URL printed by Wrangler: ").strip()
         self.url=valid_url(self.worker,candidate)
         self.upload(); self.wait("node-a","fresh",time.monotonic()+180)
