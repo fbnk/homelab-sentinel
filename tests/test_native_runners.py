@@ -413,11 +413,11 @@ class NativeRunnerSourceTests(unittest.TestCase):
         source = (NATIVE / "bootstrap.sh").read_text()
         stager, _ = self.extract_root_stager()
         self.assertIn("TEST01-NATIVE-ACCEPTANCE", source)
-        self.assertIn('RUNNER_COMMIT = "14b9457a61a0cfe1b3e02fdb26ee3ff9f572d165"', stager)
-        self.assertIn('RUNNER_TREE = "b54269ef13b04972530225b80693638d1ccc736e"', stager)
-        self.assertIn('("common.py", "719e2c3a42880bdb3b5bd7f747c7d0b022976ce7", 33881)', stager)
+        self.assertIn('RUNNER_COMMIT = "b758aa7114299de11eb7f437ba9eb682a5a55d5a"', stager)
+        self.assertIn('RUNNER_TREE = "ffd13ea79cdb73f9d776a7b72896a49922c708fe"', stager)
+        self.assertIn('("common.py", "aba00e5afc33c1884f4c74d0287a2511be07aec4", 37588)', stager)
         self.assertIn('("rollback_runner.py", "836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749)', stager)
-        self.assertIn('("sandbox_runner.py", "ec464947269dde5a67fca7d5d220749ccbbe693a", 46300)', stager)
+        self.assertIn('("sandbox_runner.py", "7a601fb9197311dfbfe113719fc09411e6b6245e", 51075)', stager)
         self.assertIn("RUNTIME_COMMIT =", stager)
         self.assertIn("RUNTIME_TREE =", stager)
         self.assertIn("len(RUNNER) == 3", stager)
@@ -649,6 +649,48 @@ class NativeDiagnosticSafetyTests(unittest.TestCase):
         stage, check, secondary = get_diagnostic_context()
         self.assertEqual((stage, check), ("REPORT", "PROBE_PAYLOAD"))
         self.assertEqual(secondary, ("CLEANUP", "OWNED_STOP"))
+
+    def test_diagnostic_failures_across_stages_never_emit_pass_or_untrusted_data(self):
+        secret = "secret-shaped-output-7f5c-nonce"
+        cases = (
+            ("PARSER", "PROBE_FRAME"),
+            ("MANAGER", "OVERRIDE_READBACK"),
+            ("START", "START_REQUEST"),
+            ("AUTH", "PEER_IDENTITY"),
+            ("REPORT", "PROBE_PAYLOAD"),
+            ("ACK", "ACK_SEND"),
+            ("INACTIVE", "INACTIVE_SUCCESS"),
+            ("CLEANUP", "FIXTURE_CLEANUP"),
+            ("TYPED_DBUS", "DBUS_LOADCREDENTIAL"),
+        )
+        for stage, check in cases:
+            with tempfile.TemporaryDirectory() as directory:
+                set_diagnostic_context(stage, check)
+                path = write_safe_diagnostic(
+                    "sandbox", RuntimeError(secret), directory=Path(directory)
+                )
+                raw = path.read_text()
+                self.assertIn("result=HOLD\\n", raw)
+                self.assertIn(f"stage_id={stage}\\n", raw)
+                self.assertIn(f"check_id={check}\\n", raw)
+                self.assertNotIn("PASS", raw)
+                self.assertNotIn(secret, raw)
+                self.assertNotIn("argv", raw)
+                self.assertNotIn("nonce", raw)
+
+    def test_secondary_cleanup_is_recorded_without_replacing_primary_failure(self):
+        with tempfile.TemporaryDirectory() as directory:
+            set_diagnostic_context("AUTH", "PROBE_PAYLOAD")
+            set_secondary_diagnostic("CLEANUP", "OWNED_STOP")
+            path = write_safe_diagnostic(
+                "sandbox", RuntimeError("secret-shaped-output"), directory=Path(directory)
+            )
+            raw = path.read_text()
+            self.assertIn("stage_id=AUTH\\n", raw)
+            self.assertIn("check_id=PROBE_PAYLOAD\\n", raw)
+            self.assertIn("secondary_stage_id=CLEANUP\\n", raw)
+            self.assertIn("secondary_check_id=OWNED_STOP\\n", raw)
+            self.assertNotIn("secret-shaped-output", raw)
 
     def test_unapproved_secondary_identifier_is_normalized(self):
         set_secondary_diagnostic("CLEANUP", "SECRET-EXCEPTION-TEXT")
