@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Isolated #9 preview operator. MacBook only; no credentials are written locally."""
-import argparse, json, os, re, secrets, shutil, ssl, subprocess, sys, threading, time
+import argparse, json, os, re, secrets, select, shutil, ssl, subprocess, sys, threading, time
 from pathlib import Path
 import urllib.error, urllib.parse, urllib.request
 
 PIN="7a534f0274d3bb4ad81431912f2593cec23af22d"
-FILES=("worker/notifications-entry.mjs","worker/alert-cycle.mjs","worker/alerts.mjs","worker/pushover.mjs","worker/scheduler.mjs","worker/notifications-entry.test.mjs","worker/index.mjs","worker/wrangler.notifications.example.toml")
+FILES=("worker/notifications-entry.mjs","worker/alert-cycle.mjs","worker/alerts.mjs","worker/pushover.mjs","worker/scheduler.mjs","worker/notifications-entry.test.mjs","worker/index.mjs","worker/schema.mjs","worker/status-storage.mjs","worker/d1-status.mjs","worker/test-support/cloudflare-workers-loader.mjs","worker/wrangler.notifications.example.toml")
 MIN={"workers_requests":500,"do_requests":500,"do_gb_seconds":1000,"sqlite_rows_read":10000,"sqlite_rows_written":2000,"kv_reads":500,"kv_writes":20,"kv_deletes":5,"kv_lists":5}
 TOKEN=re.compile(r"^[a-f0-9]{64}$")
 
@@ -28,6 +28,38 @@ def no_cf_env():
     if any(os.environ.get(k) for k in names): raise Hold("Unset Cloudflare API/account environment overrides; use Wrangler's local OAuth profile.")
 def quotas_ok(values): return all(values.get(k,-1)>=v for k,v in MIN.items())
 
+def bounded_input(prompt,deadline):
+    remaining=deadline-time.monotonic()
+    if remaining<=0 or not select.select([sys.stdin],[],[],remaining)[0]: raise Hold("Operator prompt deadline expired; safe stop only.")
+    value=input(prompt).strip()
+    if time.monotonic()>deadline: raise Hold("Operator response arrived after deadline; safe stop only.")
+    return value
+def kv_list_args(config): return ["kv","namespace","list","--config",str(config)]
+def inventory_rows(raw):
+    data=json.loads(raw)
+    if isinstance(data,dict): data=data.get("result",data.get("namespaces"))
+    if not isinstance(data,list) or not all(isinstance(x,dict) for x in data): raise Hold("KV namespace inventory is not the expected JSON list.")
+    return data
+def validate_base_config(c):
+    keys={"name","main","compatibility_date","account_id","workers_dev","preview_urls","vars","kv_namespaces","durable_objects","migrations","triggers","observability"}
+    if not isinstance(c,dict) or set(c)!=keys: raise Hold("Base config contains missing or unexpected fields.")
+    if c["main"]!="notifications-entry.mjs" or c["compatibility_date"]!="2026-01-01" or c["workers_dev"] is not False or c["preview_urls"] is not False: raise Hold("Base config entrypoint/date/private shape mismatch.")
+    if c["vars"]!={"DNS_HOSTS":"[]","ALERTS_ENABLED":"false","ALERT_DIAGNOSTICS":"true"}: raise Hold("Base config vars mismatch.")
+    if not re.fullmatch(r"hs9-[a-f0-9]{16}",c["name"]) or not re.fullmatch(r"[a-f0-9]{32}",c["account_id"]): raise Hold("Base Worker/account identity mismatch.")
+    b=c["kv_namespaces"]
+    if not isinstance(b,list) or len(b)!=1 or set(b[0])!={"binding","id"} or b[0]["binding"]!="STATUS_KV" or not re.fullmatch(r"[a-f0-9]{32}",b[0]["id"]): raise Hold("Base config must have exactly one STATUS_KV.")
+    if c["durable_objects"]!={"bindings":[{"name":"ALERT_COORDINATOR","class_name":"AlertCoordinator"}]} or c["migrations"]!=[{"tag":"alerts-v1","new_sqlite_classes":["AlertCoordinator"]}]: raise Hold("Base DO/migration shape mismatch.")
+    if c["triggers"]!={"crons":[]} or c["observability"]!={"logs":{"enabled":True,"head_sampling_rate":1,"invocation_logs":True,"persist":True}}: raise Hold("Base Cron/observability shape mismatch.")
+    return True
+def stop_config(c):
+    out=json.loads(json.dumps(c)); out["vars"]["ALERTS_ENABLED"]="false"; out["triggers"]={"crons":[]}; out["workers_dev"]=False
+    return out
+def valid_run_config(run,base):
+    validate_base_config(base)
+    if not isinstance(run,dict) or set(run)!=set(base): return False
+    expected=json.loads(json.dumps(base)); expected["workers_dev"]=run.get("workers_dev"); expected["vars"]["ALERTS_ENABLED"]=run.get("vars",{}).get("ALERTS_ENABLED"); expected["triggers"]=run.get("triggers")
+    return run.get("workers_dev") in (True,False) and run==expected and run["vars"]["ALERTS_ENABLED"] in ("true","false") and run["triggers"] in ({"crons":[]},{"crons":["* * * * *"]})
+
 class Operator:
     def __init__(self,root,config_path):
         self.root=root; self.wd=root/"worker"; self.run=secrets.token_hex(6)
@@ -36,7 +68,8 @@ class Operator:
         self.base=json.loads(self.base_cfg.read_text()); self.worker=self.base.get("name",""); self.account=self.base.get("account_id","")
         b=self.base.get("kv_namespaces",[])
         if not re.fullmatch(r"hs9-[a-f0-9]{16}",self.worker) or not re.fullmatch(r"[a-f0-9]{32}",self.account) or len(b)!=1 or b[0].get("binding")!="STATUS_KV" or not re.fullmatch(r"[a-f0-9]{32}",b[0].get("id","")): raise Hold("Existing HS9 Worker/account/KV shape mismatch.")
-        self.kv_id=b[0]["id"]; self.kvslug=self.worker+"-kv"; self.cfg=self.wd/f".wrangler.hs9-run-{self.run}.json"
+        validate_base_config(self.base)
+        self.kv_id=b[0]["id"]; self.kvslug=self.worker+"-kv"; self.cfg=self.wd/".wrangler"/f"hs9-run-{self.run}.json"
         self.evidence=self.wd/".wrangler"/f"notification-evidence-{self.run}.json"
         self.url=self.read=None; self.writes={}; self.started=self.stopped=None
         self.stop_requested=threading.Event(); self.stop_done=threading.Event(); self.stop_error=None
@@ -62,6 +95,7 @@ class Operator:
         c.setdefault("vars",{}).update({"DNS_HOSTS":"[]","ALERTS_ENABLED":"true" if alerts else "false","ALERT_DIAGNOSTICS":"true"})
         c["observability"]={"logs":{"enabled":True,"head_sampling_rate":1,"invocation_logs":True,"persist":True}}
         c["triggers"]={"crons":["* * * * *"] if cron else []}
+        self.cfg.parent.mkdir(parents=True,exist_ok=True)
         self.cfg.write_text(json.dumps(c,indent=2)+"\n"); os.chmod(self.cfg,0o600)
     def deploy(self):
         self.worker_created=True  # A failed deploy can still have created a script; inventory before cleanup.
@@ -79,28 +113,20 @@ class Operator:
         if not isinstance(data,list): raise Hold("Worker deployment inventory shape unknown; refusing.")
         return bool(data)
     def present_kv(self):
-        p=self.cmd(["kv","namespace","list","--config",self.cfg],timeout=60)
-        try: data=json.loads(p.stdout)
-        except Exception: data=None
-        if isinstance(data,dict): data=data.get("result",data.get("namespaces"))
-        if isinstance(data,list):
-            a=[x for x in data if isinstance(x,dict) and x.get("id")==self.kv_id and x.get("title")==self.kvslug]
-            if len(a)>1: raise Hold("Duplicate KV ID in inventory; refusing deletion.")
-            return bool(a)
-        output=p.stdout.decode(errors="replace")
-        lines=[x for x in output.splitlines() if self.kv_id in x]
-        if lines:
-            if len(lines)==1: return True
-            raise Hold("KV inventory ambiguous; refusing deletion.")
-        low=output.lower()
-        if "no namespaces" in low or ("id" in low and "title" in low): return False
-        raise Hold("KV namespace inventory format unknown; refusing to claim absence.")
+        rows=inventory_rows(self.cmd(kv_list_args(self.cfg),timeout=60).stdout)
+        matches=[x for x in rows if x.get("id")==self.kv_id and x.get("title")==self.kvslug]
+        if len(matches)>1: raise Hold("Duplicate exact KV identity; refusing deletion.")
+        return len(matches)==1
+
     def pin(self):
         def git(*a): return subprocess.check_output(["git",*a],cwd=self.root,text=True).strip()
-        if Path(git("rev-parse","--show-toplevel")).resolve()!=self.root.resolve() or git("rev-parse","HEAD")!=PIN: raise Hold("Repository must be detached at exact runtime pin 7a534f0.")
-        if git("status","--porcelain","--",*FILES): raise Hold("Pinned runtime files modified.")
-        for f in FILES:
-            if git("rev-parse",f"{PIN}:{f}")!=git("hash-object",f): raise Hold(f"Runtime drift: {f}")
+        if Path(git("rev-parse","--show-toplevel")).resolve()!=self.root.resolve() or git("rev-parse","HEAD")!=PIN: raise Hold("Repository must remain detached at exact runtime pin 7a534f0.")
+        tracked=git("ls-tree","-r","--name-only",PIN,"--","worker").splitlines()
+        if not tracked or git("status","--porcelain","--untracked-files=all","--","worker"): raise Hold("Complete Worker runtime tree has changes or untracked content.")
+        for path in tracked:
+            if git("rev-parse",f"{PIN}:{path}")!=git("hash-object",path): raise Hold(f"Complete Worker-tree drift: {path}")
+        if git("status","--porcelain","--untracked-files=all","--",".gitignore"): raise Hold("Runtime checkout .gitignore must remain unchanged.")
+        if git("status","--porcelain","--untracked-files=all","--","tools/notification-preview.py")!="?? tools/notification-preview.py": raise Hold("Runner must be the sole untracked file copied from reviewed PR commit.")
         if self.cfg.exists() or self.evidence.exists(): raise Hold("Local run-ID collision.")
     def quota_gate(self,label):
         print(label)
@@ -112,9 +138,7 @@ class Operator:
         ver=self.cmd(["--version"],timeout=60).stdout.decode()
         if "4.172.1" not in ver: raise Hold("Expected npx Wrangler 4.172.1.")
         if self.cmd(["whoami","--account",self.account,"--json"],timeout=60).returncode: raise Hold("Local Wrangler OAuth is not authenticated for configured account.")
-        c=self.base
-        if c.get("workers_dev") is not False or c.get("preview_urls") is not False or c.get("vars",{}).get("ALERTS_ENABLED")!="false" or c.get("triggers",{}).get("crons",[])!=[]: raise Hold("Base config must be private, alerts false, Cron empty.")
-        if c.get("durable_objects",{}).get("bindings")!=[{"name":"ALERT_COORDINATOR","class_name":"AlertCoordinator"}] or c.get("migrations")!=[{"tag":"alerts-v1","new_sqlite_classes":["AlertCoordinator"]}]: raise Hold("SQLite DO binding/migration mismatch.")
+        validate_base_config(self.base)
         if input("Confirm Workers Free plan (FREE): ").strip()!="FREE": raise Hold("Free plan not confirmed.")
         if input("Confirm Workers Logs quota/retention (LOGS): ").strip()!="LOGS": raise Hold("Logs reserve not confirmed.")
         listed=self.cmd(["secret","list","--format","json","--config",str(self.base_cfg)],timeout=60)
@@ -127,13 +151,10 @@ class Operator:
     def create(self):
         self.config(alerts=False,cron=False,workers_dev=False)
         if not self.present_worker(): raise Hold("Existing Worker not found; runner never creates it.")
-        p=self.cmd(["kv","namespace","list","--json","--config",self.cfg],timeout=60)
-        try: rows=json.loads(p.stdout)
-        except Exception: raise Hold("KV inventory not JSON.")
-        if isinstance(rows,dict): rows=rows.get("result",rows.get("namespaces"))
-        if not isinstance(rows,list): raise Hold("KV inventory shape unexpected.")
+        p=self.cmd(kv_list_args(self.cfg),timeout=60); rows=inventory_rows(p.stdout)
         found=[x for x in rows if x.get("id")==self.kv_id and x.get("title")==self.kvslug]
-        if len(found)!=1: raise Hold("Exact existing KV title+ID not found.")
+        if len(found)!=1: raise Hold("Exact existing KV title+ID not found; no changes.")
+        if input(f"Explicitly adopt existing Worker and KV (ADOPT {self.worker}): ").strip()!=f"ADOPT {self.worker}": raise Hold("Adoption not authorized; no secret changes.")
         self.worker_created=True; self.kv_created=True
         self.record("adopted_inventory",worker=self.worker,kv_title=self.kvslug,kv_id_confirmed=True)
         print("Adopted existing resources only. No creation.")
