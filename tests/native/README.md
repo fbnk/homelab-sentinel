@@ -163,3 +163,20 @@ offline behavioral tests, not native systemd evidence.
 
 No native runner has been executed. Native PASS remains pending independent
 review, green CI and Fabian's explicit execution on disposable `test01`.
+
+
+## Typed systemd credential policy
+
+The sandbox runner reads credential configuration through fixed systemd D-Bus
+object paths and typed property signatures. It verifies the exact unit identity
+before querying the two service units. The accepted signatures are
+`LoadCredential`/`LoadCredentialEncrypted` as `a(ss)`, `ImportCredential`
+as `as`, and `SetCredential`/`SetCredentialEncrypted` as `a(say)`.
+Duplicate JSON keys, unexpected envelope fields, malformed signatures or
+payloads, nonzero queries, and timeouts fail closed. Credential values are
+never included in diagnostics.
+
+The local collector and helper must have no configured credential mechanism.
+The synthetic upload collector must expose exactly one `LoadCredential` pair:
+`write_token` sourced from `/etc/homelab-sentinel-oss/write-token`. The
+upload helper and all alternative credential mechanisms must remain empty.
