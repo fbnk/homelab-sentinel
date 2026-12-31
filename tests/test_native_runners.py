@@ -6,6 +6,7 @@ import ast
 import errno
 import fcntl
 import io
+import json
 import importlib.util
 import os
 import re
@@ -25,6 +26,7 @@ sys.path.insert(0, str(NATIVE))
 
 from common import (
     SafetyError,
+    credential_properties,
     expected_denial_errno,
     git_blob_id,
     parse_stage_manifest,
@@ -545,6 +547,114 @@ class NativeRunnerSourceTests(unittest.TestCase):
         self.assertIn("validate_stage_inventory", common)
         self.assertIn("verify_git_blob_bytes", common)
         self.assertIn("remove_retained_config(expected,", common)
+
+
+class TypedSystemdCredentialTests(unittest.TestCase):
+    UNIT = "homelab-sentinel-oss.service"
+
+    def response_map(self, *, load=(), alternate=None):
+        alternate = alternate or {}
+        return {
+            "Id": {"type": "s", "data": self.UNIT},
+            "LoadCredential": {"type": "a(ss)", "data": list(load)},
+            "LoadCredentialEncrypted": {"type": "a(ss)", "data": alternate.get("LoadCredentialEncrypted", [])},
+            "ImportCredential": {"type": "as", "data": alternate.get("ImportCredential", [])},
+            "SetCredential": {"type": "a(say)", "data": alternate.get("SetCredential", [])},
+            "SetCredentialEncrypted": {"type": "a(say)", "data": alternate.get("SetCredentialEncrypted", [])},
+        }
+
+    def patched_query(self, responses):
+        def fake_run(args, **kwargs):
+            prop = args[-1]
+            value = responses[prop]
+            if isinstance(value, BaseException):
+                raise value
+            if isinstance(value, str):
+                stdout = value
+            else:
+                stdout = json.dumps(value, separators=(",", ":"))
+            return subprocess.CompletedProcess(args, 0, stdout, "")
+        return patch("common.subprocess.run", side_effect=fake_run)
+
+    def test_empty_typed_credentials_are_normalized_for_both_services(self):
+        from common import UNIT_NAMES
+        for unit in (UNIT_NAMES[0], UNIT_NAMES[2]):
+            responses = self.response_map()
+            responses["Id"]["data"] = unit
+            with self.subTest(unit=unit), self.patched_query(responses):
+                result = credential_properties(unit)
+                self.assertEqual(result, {
+                    "LoadCredential": (),
+                    "LoadCredentialEncrypted": (),
+                    "ImportCredential": (),
+                    "SetCredential": (),
+                    "SetCredentialEncrypted": (),
+                })
+
+    def test_upload_collector_accepts_only_exact_single_load_credential_pair(self):
+        responses = self.response_map(
+            load=(("write_token", "/etc/homelab-sentinel-oss/write-token"),)
+        )
+        with self.patched_query(responses):
+            result = credential_properties(self.UNIT)
+        self.assertEqual(
+            result["LoadCredential"],
+            (("write_token", "/etc/homelab-sentinel-oss/write-token"),),
+        )
+
+    def test_nonempty_alternative_credential_mechanisms_are_rejected(self):
+        cases = (
+            ("LoadCredentialEncrypted", [("secret", "/tmp/credential")]),
+            ("ImportCredential", ["secret*"]),
+            ("SetCredential", [["secret", [115, 101, 99, 114, 101, 116]]]),
+            ("SetCredentialEncrypted", [["secret", [1, 2, 3]]]),
+        )
+        for prop, data in cases:
+            responses = self.response_map(alternate={prop: data})
+            with self.subTest(prop=prop), self.patched_query(responses):
+                with self.assertRaises(SafetyError):
+                    credential_properties(self.UNIT)
+
+    def test_duplicate_json_keys_wrong_signatures_and_malformed_pairs_hold(self):
+        cases = (
+            '{"type":"a(ss)","type":"as","data":[]}',
+            '{"type":"a(ss)","data":[],"extra":false}',
+            '{"type":"as","data":[]}',
+            '{"type":"a(ss)","data":[["write_token"]]}',
+            '{"type":"a(ss)","data":[["write_token","/one"],["write_token","/two"]]}',
+            '{"type":"a(say)","data":[["secret",[256]]]}',
+        )
+        for raw in cases:
+            responses = self.response_map()
+            responses["LoadCredential"] = raw
+            with self.subTest(raw=raw), self.patched_query(responses):
+                with self.assertRaises(SafetyError):
+                    credential_properties(self.UNIT)
+
+    def test_missing_or_wrong_unit_identity_and_busctl_failures_hold(self):
+        responses = self.response_map()
+        responses["Id"] = {"type": "s", "data": "other.service"}
+        with self.patched_query(responses):
+            with self.assertRaises(SafetyError):
+                credential_properties(self.UNIT)
+
+        responses = self.response_map()
+        responses["LoadCredential"] = subprocess.CalledProcessError(1, ["busctl"])
+        with self.patched_query(responses):
+            with self.assertRaises(SafetyError):
+                credential_properties(self.UNIT)
+
+        responses = self.response_map()
+        responses["LoadCredential"] = subprocess.TimeoutExpired(["busctl"], 5)
+        with self.patched_query(responses):
+            with self.assertRaises(SafetyError):
+                credential_properties(self.UNIT)
+
+    def test_unapproved_unit_is_rejected_before_busctl(self):
+        with patch("common.subprocess.run") as run:
+            with self.assertRaises(SafetyError):
+                credential_properties("homelab-sentinel-oss.timer")
+            run.assert_not_called()
 
 
 if __name__ == "__main__":
