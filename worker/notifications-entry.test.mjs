@@ -24,7 +24,13 @@ function fixture(t) {
     response:()=>Response.json({status:1}),
     rejectPut:false,
     restart:()=>{instances.delete(instanceName);},
-    saved:()=>JSON.parse(persisted.get(instanceName)?.get(stateKey)??"null")
+    saved:()=>JSON.parse(persisted.get(instanceName)?.get(stateKey)??"null"),
+    replaceSaved:value=>{
+      const backing=persisted.get(instanceName)??new Map();
+      persisted.set(instanceName,backing);
+      if(value===undefined) backing.delete(stateKey);
+      else backing.set(stateKey,JSON.stringify(value));
+    }
   };
   t.mock.method(console,"log",(...args)=>{logs.push(args.join(" "));});
   // No network access, even if the implementation tries an unexpected URL.
@@ -250,4 +256,36 @@ test("notification entrypoint: an overlapping tick is quiet while delivery is in
   assert.deepEqual(f.messages(),["ALERT | node-a | Heartbeat"]);
   assert.equal(f.dispatch.length,3); // Initial, overlapping, original tick.
   assert.ok(f.dispatch.every(call=>call.status===204));
+});
+
+
+test("notification entrypoint: probe rejects absent and malformed persisted state without mutation or delivery",async t=>{
+  const invalidStates=[
+    ["absent",undefined],
+    ["null",null],
+    ["bad signature",state=>({...state,signature:"[]"})],
+    ["unexpected row",state=>({...state,rows:{...state.rows,bogus:{active:true}}})],
+    ["wrong active semantics",state=>({...state,rows:{
+      ...state.rows,
+      "node-a:containers":{...state.rows["node-a:containers"],active:true,pending:0,value:"bad"}
+    }})]
+  ];
+  for(const [label,makeInvalid] of invalidStates){
+    const f=fixture(t);
+    await f.upload();await f.run();
+    f.at(600);await f.run();
+    const before=f.saved();
+    const invalid=typeof makeInvalid==="function"?makeInvalid(structuredClone(before)):makeInvalid;
+    f.replaceSaved(invalid);
+    const persistedBefore=JSON.stringify(f.saved());
+    const writeCount=f.writes.length, sentCount=f.sent.length;
+    f.env.ALERTS_ENABLED="false";f.env.ALERT_DIAGNOSTICS="true";
+    f.restart();
+    await f.run(503,"/probe");
+    assert.equal(f.logs.filter(x=>x==="sentinel-alert coordinator probe_state_invalid").length,1,label);
+    assert.ok(f.logs.includes("sentinel-alert coordinator failed_at_state_read"),label);
+    assert.equal(f.writes.length,writeCount,label);
+    assert.equal(f.sent.length,sentCount,label);
+    assert.equal(JSON.stringify(f.saved()),persistedBefore,label);
+  }
 });
