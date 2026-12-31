@@ -29,8 +29,6 @@ from common import (
     credential_properties,
     set_diagnostic_context, set_secondary_diagnostic,
     get_diagnostic_context, write_safe_diagnostic,
-    set_diagnostic_context, set_secondary_diagnostic,
-    get_diagnostic_context, write_safe_diagnostic,
     expected_denial_errno,
     git_blob_id,
     parse_stage_manifest,
