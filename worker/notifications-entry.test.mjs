@@ -168,6 +168,8 @@ test("notification entrypoint: stale/unknown/never-seen heartbeat and reconstruc
   assert.deepEqual(f.saved(),saved);
   assert.equal(f.writes.length,writeCount);
   assert.equal(f.sent.length,1); // Probe neither writes nor delivers.
+  for(const privateValue of ["node-a","node-b","alert-state-v1","sentinel:v1:node-a",read,write,app,user])
+    assert.ok(!f.logs.join("\\n").includes(privateValue));
   f.env.ALERTS_ENABLED="true";
   f.at(660);await f.run(); // Same stale snapshot, outside the interval.
   assert.equal(f.saved().lastCycle,start+660);
