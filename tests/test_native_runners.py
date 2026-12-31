@@ -657,5 +657,72 @@ class TypedSystemdCredentialTests(unittest.TestCase):
             run.assert_not_called()
 
 
+    def test_embedded_git_payload_producer_matches_root_manifest_and_streams_real_blobs(self):
+        root_source, bootstrap = self.extract_root_stager()
+        producer_match = re.search(
+            r'python3 - "\\$ROOT" <<\'PY\' \\| sudo[^\\n]*\\n(.*?)\\nPY\\n',
+            bootstrap,
+            re.S,
+        )
+        self.assertIsNotNone(producer_match, "embedded unprivileged Git payload producer must be present")
+        producer = producer_match.group(1)
+
+        root_namespace = {"__name__": "native_root_manifest_test"}
+        exec(compile(root_source, "embedded-root-stager.py", "exec"), root_namespace)
+        expected = [(path, blob, size) for path, blob, size in root_namespace["ALL"]]
+
+        producer_tree = ast.parse(producer)
+        producer_manifest = None
+        for node in producer_tree.body:
+            if isinstance(node, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "manifest"
+                for target in node.targets
+            ):
+                producer_manifest = ast.literal_eval(node.value)
+                break
+        self.assertIsNotNone(producer_manifest, "producer manifest must be a literal immutable table")
+        self.assertEqual(
+            producer_manifest,
+            [(blob, size) for _, blob, size in expected],
+            "unprivileged producer and root stager must have identical ordered blob/size pins",
+        )
+
+        with tempfile.TemporaryDirectory() as temp:
+            repo = Path(temp) / "git-objects"
+            repo.mkdir()
+            subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
+
+            expected_payload = bytearray()
+            for path, blob, size in expected:
+                source = (NATIVE / path if path in {
+                    "common.py", "rollback_runner.py", "sandbox_runner.py"
+                } else ROOT / path)
+                data = source.read_bytes()
+                self.assertEqual(len(data), size, path)
+                hashed = subprocess.run(
+                    ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
+                    input=data, capture_output=True, check=True,
+                ).stdout.decode("ascii").strip()
+                self.assertEqual(hashed, blob, path)
+                expected_payload.extend(data)
+
+            produced = subprocess.run(
+                [sys.executable, "-c", producer, str(repo)],
+                capture_output=True,
+                check=False,
+            )
+            self.assertEqual(produced.returncode, 0, produced.stderr.decode("utf-8", "replace"))
+            self.assertEqual(produced.stdout, bytes(expected_payload))
+
+            verified = root_namespace["read_and_verify_payload"](
+                io.BytesIO(produced.stdout)
+            )
+            self.assertEqual(
+                [(path, blob, size) for path, blob, size, _ in verified],
+                expected,
+            )
+            self.assertEqual(len(verified), 19)
+
+
 if __name__ == "__main__":
     unittest.main()
