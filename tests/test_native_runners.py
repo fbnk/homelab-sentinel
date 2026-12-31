@@ -660,7 +660,7 @@ class TypedSystemdCredentialTests(unittest.TestCase):
     def test_embedded_git_payload_producer_matches_root_manifest_and_streams_real_blobs(self):
         root_source, bootstrap = self.extract_root_stager()
         producer_match = re.search(
-            r'python3 - "\\$ROOT" <<\'PY\' \\| sudo[^\\n]*\\n(.*?)\\nPY\\n',
+            r'python3 - "\$ROOT" <<\'PY\' \| sudo[^\n]*\n(.*?)\nPY\n',
             bootstrap,
             re.S,
         )
