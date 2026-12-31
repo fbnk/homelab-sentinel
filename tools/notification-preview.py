@@ -69,7 +69,7 @@ class Operator:
         b=self.base.get("kv_namespaces",[])
         if not re.fullmatch(r"hs9-[a-f0-9]{16}",self.worker) or not re.fullmatch(r"[a-f0-9]{32}",self.account) or len(b)!=1 or b[0].get("binding")!="STATUS_KV" or not re.fullmatch(r"[a-f0-9]{32}",b[0].get("id","")): raise Hold("Existing HS9 Worker/account/KV shape mismatch.")
         validate_base_config(self.base)
-        self.kv_id=b[0]["id"]; self.kvslug=self.worker+"-kv"; self.cfg=self.wd/".wrangler"/f"hs9-run-{self.run}.json"
+        self.kv_id=b[0]["id"]; self.kvslug=self.worker+"-kv"; self.cfg=self.wd/f".wrangler.hs9-run-{self.run}.json"
         self.evidence=self.wd/".wrangler"/f"notification-evidence-{self.run}.json"
         self.url=self.read=None; self.writes={}; self.started=self.stopped=None
         self.stop_requested=threading.Event(); self.stop_done=threading.Event(); self.stop_error=None
@@ -305,24 +305,32 @@ class Operator:
 
 def emergency(path,w):
     p=Path(path).expanduser().resolve()
-    if sys.platform!="darwin" or sys.version_info<(3,9) or p.parent.name!="worker" or not re.fullmatch(r"\.wrangler\.hs9-run-[a-f0-9]{12}\.json",p.name): raise Hold("MacBook-only; exact generated preview config required.")
-    no_cf_env(); c=json.loads(p.read_text()); name=c.get("name","")
-    if not re.fullmatch(r"hs9-[a-f0-9]{16}",name) or c.get("workers_dev") is not True or c.get("routes") or c.get("route"): raise Hold("Unexpected Worker identity/route.")
-    if not re.fullmatch(r"[a-fA-F0-9]{32}",c.get("account_id","")) or len(c.get("kv_namespaces",[]))!=1 or c["kv_namespaces"][0].get("binding")!="STATUS_KV" or not re.fullmatch(r"[a-f0-9]{32}",c["kv_namespaces"][0].get("id","")): raise Hold("Exact account/KV inventory missing.")
-    if c.get("durable_objects",{}).get("bindings")!=[{"name":"ALERT_COORDINATOR","class_name":"AlertCoordinator"}] or c.get("migrations")!=[{"tag":"alerts-v1","new_sqlite_classes":["AlertCoordinator"]}]: raise Hold("Unexpected DO binding/migration.")
+    if sys.platform!="darwin" or sys.version_info<(3,9) or p.parent.name!="worker" or not re.fullmatch(r"\\.wrangler\\.hs9-run-[a-f0-9]{12}\\.json",p.name):
+        raise Hold("MacBook-only; exact generated HS9 run config required.")
+    no_cf_env()
+    c=json.loads(p.read_text())
+    base_path=p.parent/"wrangler.hs9.local.json"
+    if not base_path.is_file(): raise Hold("Exact HS9 base config missing; use Dashboard Not-Aus.")
+    base=json.loads(base_path.read_text()); validate_base_config(base)
+    if not valid_run_config(c,base) or c["name"]!=base["name"] or c["account_id"]!=base["account_id"] or c["kv_namespaces"]!=base["kv_namespaces"]:
+        raise Hold("Emergency config differs from exact adopted HS9 identity/shape.")
     env=os.environ.copy()
     for k in ("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","http_proxy","https_proxy","all_proxy","SSLKEYLOGFILE"): env.pop(k,None)
     def run(args):
         r=subprocess.run(["npx","--yes","wrangler@4.172.1",*args],cwd=p.parent,env=env,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=180)
         if r.returncode: raise Hold("Emergency Wrangler command failed; use Dashboard Not-Aus.")
         return r.stdout
-    run(["whoami","--account",c["account_id"],"--json"])
-    d=json.loads(run(["deployments","list","--name",name,"--json","--config",str(p)]))
+    run(["whoami","--account",base["account_id"],"--json"])
+    d=json.loads(run(["deployments","list","--name",base["name"],"--json","--config",str(p)]))
     if isinstance(d,dict): d=d.get("deployments")
-    if not isinstance(d,list) or not d: raise Hold("Worker not confirmed deployed; use Dashboard Not-Aus.")
-    c.setdefault("vars",{})["ALERTS_ENABLED"]="false"; c["triggers"]={"crons":[]}; c["workers_dev"]=False
-    p.write_text(json.dumps(c,indent=2)+"\n"); os.chmod(p,0o600)
-    run(["deploy","--config",str(p)]); print("Emergency stop deployed: alerts false, Cron empty. Verify in Dashboard.")
+    if not isinstance(d,list) or not d: raise Hold("Existing Worker deployment not confirmed; use Dashboard Not-Aus.")
+    rows=inventory_rows(run(kv_list_args(p)))
+    exact=[x for x in rows if x.get("id")==base["kv_namespaces"][0]["id"] and x.get("title")==base["name"]+"-kv"]
+    if len(exact)!=1: raise Hold("Exact adopted KV inventory not confirmed; use Dashboard Not-Aus.")
+    stopped=stop_config(c)
+    p.write_text(json.dumps(stopped,indent=2)+"\\n"); os.chmod(p,0o600)
+    run(["deploy","--config",str(p)])
+    print("Emergency stop deployed: ALERTS_ENABLED=false, Cron empty, workers_dev=false. Verify in Dashboard. No resources deleted.")
 
 def self_test():
     assert TOKEN.fullmatch("a"*64) and not TOKEN.fullmatch("a"*63)
