@@ -184,6 +184,7 @@ def credential_properties(unit: str) -> dict[str, tuple]:
     if unit not in (UNIT_NAMES[0], UNIT_NAMES[2]):
         raise SafetyError("Credential query rejected an unapproved unit")
 
+    set_diagnostic_context("TYPED_DBUS", "DBUS_UNIT_ID")
     identity_type, identity_data = _credential_property(
         unit, "org.freedesktop.systemd1.Unit", "Id"
     )
