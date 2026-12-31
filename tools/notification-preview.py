@@ -29,11 +29,13 @@ def no_cf_env():
 def quotas_ok(values): return all(values.get(k,-1)>=v for k,v in MIN.items())
 
 def bounded_input(prompt,deadline):
+    print(prompt,end="",flush=True)
     remaining=deadline-time.monotonic()
     if remaining<=0 or not select.select([sys.stdin],[],[],remaining)[0]: raise Hold("Operator prompt deadline expired; safe stop only.")
-    value=input(prompt).strip()
+    line=sys.stdin.readline()
+    if line=="": raise Hold("Operator input closed; safe stop only.")
     if time.monotonic()>deadline: raise Hold("Operator response arrived after deadline; safe stop only.")
-    return value
+    return line.strip()
 def kv_list_args(config): return ["kv","namespace","list","--config",str(config)]
 def inventory_rows(raw):
     data=json.loads(raw)
@@ -49,7 +51,7 @@ def validate_base_config(c):
     b=c["kv_namespaces"]
     if not isinstance(b,list) or len(b)!=1 or not isinstance(b[0],dict) or set(b[0])!={"binding","id"} or b[0]["binding"]!="STATUS_KV" or not isinstance(b[0]["id"],str) or not re.fullmatch(r"[a-f0-9]{32}",b[0]["id"]): raise Hold("Base config must have exactly one STATUS_KV.")
     if c["durable_objects"]!={"bindings":[{"name":"ALERT_COORDINATOR","class_name":"AlertCoordinator"}]} or c["migrations"]!=[{"tag":"alerts-v1","new_sqlite_classes":["AlertCoordinator"]}]: raise Hold("Base DO/migration shape mismatch.")
-    if c["triggers"]!={"crons":[]} or c["observability"]!={"logs":{"enabled":True,"head_sampling_rate":1,"invocation_logs":True,"persist":True}}: raise Hold("Base Cron/observability shape mismatch.")
+    if c["triggers"]!={"crons":[]} or c["observability"]!={"enabled":True,"head_sampling_rate":1}: raise Hold("Base Cron/observability shape mismatch.")
     return True
 def stop_config(c):
     out=json.loads(json.dumps(c)); out["vars"]["ALERTS_ENABLED"]="false"; out["triggers"]={"crons":[]}; out["workers_dev"]=False
@@ -58,6 +60,7 @@ def valid_run_config(run,base):
     validate_base_config(base)
     if not isinstance(run,dict) or set(run)!=set(base): return False
     expected=json.loads(json.dumps(base)); expected["workers_dev"]=run.get("workers_dev"); expected["vars"]["ALERTS_ENABLED"]=run.get("vars",{}).get("ALERTS_ENABLED"); expected["triggers"]=run.get("triggers")
+    expected["observability"]={"logs":{"enabled":True,"head_sampling_rate":1,"invocation_logs":True,"persist":True}}
     return run.get("workers_dev") in (True,False) and run==expected and run["vars"]["ALERTS_ENABLED"] in ("true","false") and run["triggers"] in ({"crons":[]},{"crons":["* * * * *"]})
 
 class Operator:
@@ -349,12 +352,13 @@ def self_test():
     r=subprocess.run(["node","--input-type=module","-e",code],cwd=Path(__file__).resolve().parents[1],input=json.dumps(bad),text=True,capture_output=True)
     assert r.returncode!=0,"Invalid fixture unexpectedly accepted"
     assert kv_list_args(Path("cfg"))==["kv","namespace","list","--config","cfg"] and "--json" not in kv_list_args(Path("cfg"))
-    base={"name":"hs9-0123456789abcdef","main":"notifications-entry.mjs","compatibility_date":"2026-01-01","account_id":"a"*32,"workers_dev":False,"preview_urls":False,"vars":{"DNS_HOSTS":"[]","ALERTS_ENABLED":"false","ALERT_DIAGNOSTICS":"true"},"kv_namespaces":[{"binding":"STATUS_KV","id":"b"*32}],"durable_objects":{"bindings":[{"name":"ALERT_COORDINATOR","class_name":"AlertCoordinator"}]},"migrations":[{"tag":"alerts-v1","new_sqlite_classes":["AlertCoordinator"]}],"triggers":{"crons":[]},"observability":{"logs":{"enabled":True,"head_sampling_rate":1,"invocation_logs":True,"persist":True}}}
+    base={"name":"hs9-0123456789abcdef","main":"notifications-entry.mjs","compatibility_date":"2026-01-01","account_id":"a"*32,"workers_dev":False,"preview_urls":False,"vars":{"DNS_HOSTS":"[]","ALERTS_ENABLED":"false","ALERT_DIAGNOSTICS":"true"},"kv_namespaces":[{"binding":"STATUS_KV","id":"b"*32}],"durable_objects":{"bindings":[{"name":"ALERT_COORDINATOR","class_name":"AlertCoordinator"}]},"migrations":[{"tag":"alerts-v1","new_sqlite_classes":["AlertCoordinator"]}],"triggers":{"crons":[]},"observability":{"enabled":True,"head_sampling_rate":1}}
     assert validate_base_config(base)
     for dev in (True,False):
         active=json.loads(json.dumps(base)); active["workers_dev"]=dev; active["vars"]["ALERTS_ENABLED"]="true"; active["triggers"]={"crons":["* * * * *"]}
+        active["observability"]={"logs":{"enabled":True,"head_sampling_rate":1,"invocation_logs":True,"persist":True}}
         assert valid_run_config(active,base)
-        stopped=stop_config(active); assert stopped["workers_dev"] is False and stopped["vars"]["ALERTS_ENABLED"]=="false" and stopped["triggers"]=={"crons":[]}
+        stopped=stop_config(active); assert stopped["workers_dev"] is False and stopped["vars"]["ALERTS_ENABLED"]=="false" and stopped["triggers"]=={"crons":[]} and stopped["observability"]==active["observability"]
     class StopProbe:
         def __init__(self): self.stop_requested=threading.Event(); self.stop_done=threading.Event(); self.stop_error=None; self.lock=threading.Lock(); self.stopped=None
         def config(self,**kwargs): self.config_args=kwargs
@@ -362,7 +366,10 @@ def self_test():
         def record(self,*a,**k): raise AssertionError("failed stop must not record success")
     probe=StopProbe(); Operator.stop(probe)
     assert probe.stop_error=="synthetic stop deploy failure" and probe.stop_done.is_set() and probe.config_args=={"alerts":False,"cron":False,"workers_dev":False}
-    print("SELF-TEST PASS: actual snapshot() accepted/rejected by pinned validSnapshot; KV CLI regression; exact config shape; workers_dev true/false stop regression; stop-deploy failure HOLD; TLS/no-proxy/no-redirect; no Cloudflare network.")
+    prompt_code="import runpy,time; m=runpy.run_path("+repr(str(Path(__file__).resolve()))+"); print(m['bounded_input']('PROMPT_VISIBLE ',time.monotonic()+3))"
+    prompt_test=subprocess.run([sys.executable,"-c",prompt_code],input="operator-ok\\n",text=True,capture_output=True,timeout=5)
+    assert prompt_test.returncode==0 and prompt_test.stdout.startswith("PROMPT_VISIBLE ") and prompt_test.stdout.rstrip().endswith("operator-ok"),"Prompt must be visible before bounded stdin read"
+    print("SELF-TEST PASS: actual snapshot() accepted/rejected by pinned validSnapshot; exact observed base config; exact generated run observability transform; workers_dev true/false stop; visible bounded prompt; stop-deploy failure HOLD; TLS/no-proxy/no-redirect; no Cloudflare network.")
 
 def main():
     a=argparse.ArgumentParser(); a.add_argument("--config"); a.add_argument("--self-test",action="store_true"); a.add_argument("--dry-run",action="store_true"); a.add_argument("--execute",action="store_true"); a.add_argument("--emergency-config")
