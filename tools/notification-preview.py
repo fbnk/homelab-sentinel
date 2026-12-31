@@ -344,7 +344,7 @@ def main():
             try: op.cleanup()
             except Exception as ce: print("CLEANUP HOLD:",ce,file=sys.stderr)
         if op.cfg.exists(): print("Emergency command: python3 tools/notification-preview.py --emergency-config",op.cfg,file=sys.stderr)
-        if op.kvslug and not op.kv_created: print("If KV creation may have succeeded but ID pinning failed, inspect only this title slug in Dashboard:",op.kvslug,file=sys.stderr)
+        if op.kvslug and not op.kv_created: print("Existing HS9 KV was not adopted; no resource was created or deleted. Verify only the exact configured KV ID/title in Dashboard:",op.kvslug,file=sys.stderr)
         return 2
     return 0
 
