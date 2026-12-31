@@ -153,55 +153,13 @@ The output path is not a request to display the file. The file contains plaintex
 
 After verifying the target staging configuration and credentials, an operator may use the official [Wrangler versioned secret workflow](https://developers.cloudflare.com/workers/wrangler/commands/workers/#versions-secret-bulk). `wrangler versions secret bulk <private-file> --config <reviewed-staging-wrangler.toml>` creates a new Worker version; explicitly select the intended environment if applicable. This is a separate authorized remote change. Review the created version and use the separately documented deployment operation only after approval. Ordinary `wrangler secret put` deploys a new version immediately; do not run it accidentally. Never place either secret in `vars`, Git, command arguments, screenshots or shell history. Remove the temporary secret file and its dedicated directory when configuration and readback are complete; deleting a file is not guaranteed secure erase. Retain the original token values only in the trusted credential store.
 
-Verify the actual deployed HTTPS endpoint with your read token, before changing any collector. Use a trusted status client that validates TLS and does not redirect or forward bearer credentials to proxies. Here is a read-only summary checker, save separately outside the repository as `status-check.py`; run `python3 -B /path/to/status-check.py https://your-worker.example.invalid` with the actual reviewed origin. It prints only host identifiers/states. No endpoint is contacted until you intentionally run it:
+Verify the actual deployed HTTPS endpoint with your read token, before changing any collector. From the reviewed repository root, run the included read-only status checker using the actual reviewed HTTPS DNS origin:
 
-```python
-import getpass
-import json
-import re
-import sys
-import urllib.request as request
-import warnings
-
-if (len(sys.argv) != 2 or not sys.stdin.isatty()
-        or not re.fullmatch(r"https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/?", sys.argv[1])):
-    raise SystemExit("Use a reviewed HTTPS origin and an interactive terminal")
-
-
-class NoRedirect(request.HTTPRedirectHandler):
-    def redirect_request(self, *args, **kwargs):
-        return None
-
-
-try:
-    with warnings.catch_warnings():
-        warnings.simplefilter("error", getpass.GetPassWarning)
-        token = getpass.getpass("READ_TOKEN (hidden): ")
-    if not re.fullmatch(r"[a-f0-9]{64}", token):
-        raise ValueError("Invalid token")
-    opener = request.build_opener(request.ProxyHandler({}), NoRedirect())
-    req = request.Request(sys.argv[1].rstrip("/") + "/v1/status",
-                          headers={"Authorization": "Bearer " + token})
-    with opener.open(req, timeout=15) as result:
-        if result.status != 200:
-            raise ValueError("Unexpected HTTP status")
-        raw = result.read(3_145_729)
-    if len(raw) > 3_145_728:
-        raise ValueError("Response too large")
-    data = json.loads(raw)
-    hosts = data["hosts"]
-    if (type(data["schema_version"]) is not int or data["schema_version"] != 1
-            or not isinstance(hosts, dict) or not 1 <= len(hosts) <= 32
-            or not all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", h)
-                       and isinstance(row, dict) and row.get("state") in ("fresh", "stale", "unknown")
-                       for h, row in hosts.items())):
-        raise ValueError("Unexpected status view")
-    print("HTTP 200; configured hosts:", len(hosts))
-    for name in sorted(hosts):
-        print(name, hosts[name]["state"])
-except (OSError, ValueError, TypeError, KeyError, EOFError, getpass.GetPassWarning):
-    raise SystemExit("Status check failed; verify origin, TLS, credentials and Worker configuration.")
+```sh
+python3 -B tools/status-check.py https://your-worker.example.invalid
 ```
+
+The checker prompts for the read token with hidden input in an interactive terminal, validates TLS using the default trust configuration, refuses redirects and ignores proxy environment settings. It sends a single authenticated GET to `/v1/status`, checks the bounded response, and prints only the number of registered hosts and their identifiers/states. Exit 0 indicates a valid status view; exit 1 indicates an unsuccessful check and exit 2 invalid usage. It does not modify any remote resource, test write credentials or deploy anything. Host identifiers and states may be private; do not share the output unnecessarily.
 
 The deployed status view should include every original host plus each newly registered one (initially `unknown` before upload). On an existing staging Worker, verify previously functioning hosts still accept heartbeats and become/remain `fresh`; GET alone does not prove a write credential stayed unchanged. If old membership is missing, status returns 503, or previous uploads fail, stop; compare the reviewed target/secret map and restore the prior known-good configuration as needed. Do not drop a valid old token or rotate the read token just to get a successful status response.
 
