@@ -367,7 +367,7 @@ def self_test():
     probe=StopProbe(); Operator.stop(probe)
     assert probe.stop_error=="synthetic stop deploy failure" and probe.stop_done.is_set() and probe.config_args=={"alerts":False,"cron":False,"workers_dev":False}
     prompt_code="import runpy,time; m=runpy.run_path("+repr(str(Path(__file__).resolve()))+"); print(m['bounded_input']('PROMPT_VISIBLE ',time.monotonic()+3))"
-    prompt_test=subprocess.run([sys.executable,"-c",prompt_code],input="operator-ok\\n",text=True,capture_output=True,timeout=5)
+    prompt_test=subprocess.run([sys.executable,"-c",prompt_code],input="operator-ok\n",text=True,capture_output=True,timeout=5)
     assert prompt_test.returncode==0 and prompt_test.stdout.startswith("PROMPT_VISIBLE ") and prompt_test.stdout.rstrip().endswith("operator-ok"),"Prompt must be visible before bounded stdin read"
     print("SELF-TEST PASS: actual snapshot() accepted/rejected by pinned validSnapshot; exact observed base config; exact generated run observability transform; workers_dev true/false stop; visible bounded prompt; stop-deploy failure HOLD; TLS/no-proxy/no-redirect; no Cloudflare network.")
 
