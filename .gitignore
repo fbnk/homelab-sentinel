@@ -20,5 +20,3 @@ review/
 node_modules/
 worker/wrangler.toml
 worker/wrangler.jsonc
-worker/wrangler.notifications.preview.*.json
-worker/.wrangler.hs9-run-*.json
