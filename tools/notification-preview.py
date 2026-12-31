@@ -202,34 +202,34 @@ class Operator:
         raise Hold("No healthy Cron cycle in 15 minutes.")
     def accept(self):
         self.started=time.monotonic(); self.deploy_state(True,True)
-        self.timer=threading.Timer(max(0,60*60-(time.monotonic()-self.started)),self.stop,kwargs={"automatic":True}); self.timer.daemon=True; self.timer.start()
+        self.timer=threading.Timer(max(0,55*60-(time.monotonic()-self.started)),self.stop,kwargs={"automatic":True}); self.timer.daemon=True; self.timer.start()
         self.wait_healthy(); self.wait("node-a","stale",self.started+30*60)
         if input(f"Confirm exactly one real Pushover ALERT | node-a | Heartbeat (PUSH-ALERT {self.run}): ").strip()!=f"PUSH-ALERT {self.run}": raise Hold("Real alert push not confirmed.")
         self.record("alert_push",actual_device_push=True,count=1); time.sleep(125)
-        if self.stop_requested.is_set(): raise Hold("Automatic T+60 stop.")
+        if self.stop_requested.is_set(): raise Hold("Automatic T+55 stop.")
         if input(f"Confirm two further stale cycles, no duplicate alert (NO-DUP-ALERT {self.run}): ").strip()!=f"NO-DUP-ALERT {self.run}": raise Hold("Alert dedup not confirmed.")
         self.record("alert_dedup",two_cycles=True,no_duplicate=True)
         self.deploy_state(False,True)
-        if self.stop_requested.is_set(): raise Hold("Automatic T+60 stop.")
+        if self.stop_requested.is_set(): raise Hold("Automatic T+55 stop.")
         print("Dashboard Logs: compare constructor before persistence and later constructor. Same $workers.durableObjectId, distinct $metadata.requestId; second request correlates state_read -> probe_state_active. Count every constructor. No state_write/delivery_start and no Pushover push during probe. Never copy IDs/raw logs.")
         count=input("Total constructor events observed (count every event): ").strip()
         if not count.isdigit() or int(count)<2: raise Hold("Constructor evidence incomplete.")
         if input(f"Confirm same provider DO ID, distinct request IDs, active-probe correlation, no probe write/send (DO-EVIDENCE {self.run}): ").strip()!=f"DO-EVIDENCE {self.run}": raise Hold("Provider-native DO evidence not confirmed.")
         self.record("provider_identity",constructor_count=int(count),same_do_id=True,distinct_request_ids=True,active_probe_correlated=True,no_probe_write=True,no_probe_send=True)
         self.deploy_state(True,True)
-        if self.stop_requested.is_set(): raise Hold("Automatic T+60 stop.")
+        if self.stop_requested.is_set(): raise Hold("Automatic T+55 stop.")
         if input(f"Delete only sentinel:v1:node-a in this KV namespace (DELETE-KV {self.run}): ").strip()!=f"DELETE-KV {self.run}": raise Hold("KV deletion not authorized.")
         with self.lock:
-            if self.stop_requested.is_set(): raise Hold("Automatic T+60 stop.")
+            if self.stop_requested.is_set(): raise Hold("Automatic T+55 stop.")
             self.cmd(["kv","key","delete","sentinel:v1:node-a","--namespace-id",self.kv_id,"--remote","--config",self.cfg],interactive=True)
         self.wait("node-a","unknown",time.monotonic()+8*60); time.sleep(125)
-        if self.stop_requested.is_set(): raise Hold("Automatic T+60 stop.")
+        if self.stop_requested.is_set(): raise Hold("Automatic T+55 stop.")
         if input(f"Confirm incident remains active, no recovery/duplicate during unknown cycles (UNKNOWN-QUIET {self.run}): ").strip()!=f"UNKNOWN-QUIET {self.run}": raise Hold("Unknown-state dedup not confirmed.")
         self.record("kv_unknown",node_a_unknown=True,incident_active=True,no_recovery=True)
         self.upload(); self.wait("node-a","fresh",time.monotonic()+3*60)
         if input(f"Confirm exactly one real Pushover RECOVERY | node-a | Heartbeat (PUSH-RECOVERY {self.run}): ").strip()!=f"PUSH-RECOVERY {self.run}": raise Hold("Real recovery push not confirmed.")
         self.record("recovery_push",actual_device_push=True,count=1); time.sleep(125)
-        if self.stop_requested.is_set(): raise Hold("Automatic T+60 stop.")
+        if self.stop_requested.is_set(): raise Hold("Automatic T+55 stop.")
         if input(f"Confirm two further healthy cycles, no extra recovery push (NO-DUP-RECOVERY {self.run}): ").strip()!=f"NO-DUP-RECOVERY {self.run}": raise Hold("Recovery dedup not confirmed.")
         self.record("recovery_dedup",two_cycles=True,no_extra_push=True)
     def cleanup(self):
@@ -241,7 +241,7 @@ class Operator:
         if wait: print(f"Waiting {int(wait)}s for Cron stop propagation."); time.sleep(wait)
         if self.started is not None and time.monotonic()-self.started>90*60: raise Hold("90-minute deadline passed; leave resources disabled for manual cleanup.")
         if input(f"Confirm no scheduled invocations/delivery attempts after propagation (PROPAGATED {self.run}): ").strip()!=f"PROPAGATED {self.run}": raise Hold("Propagation not confirmed; leave resources disabled.")
-        if self.started is not None and self.started+90*60-time.monotonic()<10*60: raise Hold("Less than 10 minutes remain for bounded rollback; leave resources disabled for manual cleanup.")
+        if self.started is not None and self.started+90*60-time.monotonic()<12*60: raise Hold("Less than 12 minutes remain for bounded rollback; leave resources disabled for manual cleanup.")
         print("Exact cleanup inventory:",self.worker,self.kvslug,self.kv_id)
         has_worker=self.present_worker() if self.worker_created else False
         if has_worker: self.cmd(["delete","--dry-run","--name",self.worker,"--config",self.cfg],timeout=60,show=True)
@@ -310,7 +310,7 @@ def main():
     a=argparse.ArgumentParser(); a.add_argument("--self-test",action="store_true"); a.add_argument("--dry-run",action="store_true"); a.add_argument("--execute",action="store_true"); a.add_argument("--emergency-config")
     x=a.parse_args(); w=shutil.which("wrangler")
     if x.self_test: self_test(); return 0
-    if x.dry_run: print("NO NETWORK/FILES: pin check; Keychain Wrangler OAuth; explicit account/Free/quota/buffer/WORKERSDEV/CREATE; unique Worker+KV; RAM tokens + hidden Pushover secrets via stdin; synthetic fixture; Cron; real push+provider evidence; KV delete; auto-stop T+60; 15m propagation; exact rollback."); return 0
+    if x.dry_run: print("NO NETWORK/FILES: pin check; Keychain Wrangler OAuth; explicit account/Free/quota/buffer/WORKERSDEV/CREATE; unique Worker+KV; RAM tokens + hidden Pushover secrets via stdin; synthetic fixture; Cron; real push+provider evidence; KV delete; auto-stop T+55; 15m propagation; exact rollback."); return 0
     if x.emergency_config:
         if not w: raise Hold("wrangler not found in PATH.")
         emergency(x.emergency_config,w); return 0
