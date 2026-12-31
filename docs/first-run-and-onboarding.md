@@ -20,6 +20,16 @@ The first command should report Python 3.11 or newer. The collector prints a JSO
 
 If the collector cannot start, confirm Linux, Python version and the working directory. Use a reviewed minimal configuration and an accessible monitored disk path; unavailable optional observations are not evidence of failure. No third-party Python packages are required.
 
+### Check a configuration without collecting anything
+
+On Linux or macOS with Python 3.11+, from the reviewed source directory, run:
+
+```sh
+python3 -B -m sentinel --config deploy/agent.minimal.toml --check-config
+```
+
+Exit 0 means the supplied TOML file passes the collector's static syntax and configuration policy checks. Exit 2 reports an unreadable file, malformed TOML or a configuration policy error without printing the file path or contents. The check never collects metrics, opens the configured token file, contacts providers or the network, invokes systemd, or creates installation files. It does not validate configured paths, file permissions, credentials, connectivity, or installed units. Use `--dry-run --local-only` on Linux for a separate local collection check. The three modes (`--check-config`, `--dry-run` and `--send`) are mutually exclusive; `--local-only` is only for the dry run.
+
 ## 2. Optional managed local-only installation
 
 Only use a clean supported test host, not an existing installation. Before invoking the installer with `sudo`, prepare a reviewed, administrator-controlled copy of the release, for example `/opt/homelab-sentinel-source`. Verify the source files and entire directory ancestry are root-owned, non-symlinked and not group/world writable. Do not run a privileged installer directly from a writable user checkout.
