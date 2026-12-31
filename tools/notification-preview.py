@@ -42,7 +42,7 @@ class Operator:
         if interactive: p=subprocess.run(full,cwd=self.wd,env=env,timeout=timeout)
         else: p=subprocess.run(full,cwd=self.wd,env=env,stdin=None if stdin is not None else subprocess.DEVNULL,input=stdin,capture_output=True,text=False,timeout=timeout)
         if p.returncode and not allow_fail: raise Hold(f"Wrangler command failed ({p.returncode}); output withheld. Check local Wrangler output and stop safely.")
-        if show and not interactive: print((p.stdout or b"").decode(errors="replace"))
+        if show and not interactive: print((p.stdout or b"").decode(errors="replace")+(p.stderr or b"").decode(errors="replace"))
         return p
     def record(self,stage,**data):
         with self.evlock:
@@ -241,6 +241,7 @@ class Operator:
         if wait: print(f"Waiting {int(wait)}s for Cron stop propagation."); time.sleep(wait)
         if self.started is not None and time.monotonic()-self.started>90*60: raise Hold("90-minute deadline passed; leave resources disabled for manual cleanup.")
         if input(f"Confirm no scheduled invocations/delivery attempts after propagation (PROPAGATED {self.run}): ").strip()!=f"PROPAGATED {self.run}": raise Hold("Propagation not confirmed; leave resources disabled.")
+        if self.started is not None and self.started+90*60-time.monotonic()<10*60: raise Hold("Less than 10 minutes remain for bounded rollback; leave resources disabled for manual cleanup.")
         print("Exact cleanup inventory:",self.worker,self.kvslug,self.kv_id)
         has_worker=self.present_worker() if self.worker_created else False
         if has_worker: self.cmd(["delete","--dry-run","--name",self.worker,"--config",self.cfg],timeout=60,show=True)
@@ -254,7 +255,7 @@ class Operator:
         self.record("rollback",worker_absent=True,kv_absent=True,commands_succeeded=True)
         try: self.cfg.unlink()
         except OSError: print("Remove the non-secret local Wrangler config manually after checking rollback.")
-        print("Sanitized evidence retained:",self.evidence)
+        print("Operator-confirmed sanitized evidence retained (not a release/production PASS):",self.evidence)
     def run_all(self):
         self.preflight(); self.create(); self.secrets(); self.upload(); self.wait("node-a","fresh",time.monotonic()+180)
         if self.status().get("hosts",{}).get("node-b",{}).get("state")!="unknown": raise Hold("node-b is not unknown.")
@@ -268,7 +269,7 @@ class Operator:
 
 def emergency(path,w):
     p=Path(path).expanduser().resolve()
-    if sys.platform!="darwin" or p.parent.name!="worker" or not re.fullmatch(r"wrangler\.notifications\.preview\.[a-f0-9]{12}\.json",p.name): raise Hold("MacBook-only; exact generated preview config required.")
+    if sys.platform!="darwin" or sys.version_info<(3,9) or p.parent.name!="worker" or not re.fullmatch(r"wrangler\.notifications\.preview\.[a-f0-9]{12}\.json",p.name): raise Hold("MacBook-only; exact generated preview config required.")
     no_cf_env(); c=json.loads(p.read_text()); name=c.get("name","")
     if not re.fullmatch(r"hs9-preview-[a-f0-9]{12}",name) or c.get("workers_dev") is not True or c.get("routes") or c.get("route"): raise Hold("Unexpected Worker identity/route.")
     if not re.fullmatch(r"[a-fA-F0-9]{32}",c.get("account_id","")) or len(c.get("kv_namespaces",[]))!=1 or c["kv_namespaces"][0].get("binding")!="STATUS_KV" or not re.fullmatch(r"[a-f0-9]{32}",c["kv_namespaces"][0].get("id","")): raise Hold("Exact account/KV inventory missing.")
