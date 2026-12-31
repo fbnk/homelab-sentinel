@@ -157,8 +157,8 @@ class Operator:
         except urllib.error.HTTPError as e: return e.code,e.read(4096)
     def snapshot(self):
         return {"schema_version":1,"agent_version":"0.1.0-alpha.2","host":"node-a","generated_at":int(time.time()),
-                "metrics":{"cpu_pct":0,"memory_pct":0,"disk_pct":0,"uptime_seconds":1,"load_1":0,"load_5":0,"load_15":0},
-                "history":[],"containers":{"synthetic-private-container":True},"targets":{"docker":True},"infrastructure":{}}
+                "metrics":{"cpu_pct":0,"ram_pct":0,"disk_pct":0,"ram_total_bytes":100,"disk_free_bytes":100,"uptime_seconds":1},
+                "history":{"cpu":[],"ram":[]},"containers":{"synthetic-private-container":True},"targets":{"docker":True},"infrastructure":{}}
     def upload(self):
         with self.lock:
             if self.stop_requested.is_set(): raise Hold("Stop requested; no more writes.")
@@ -302,7 +302,7 @@ def self_test():
     try: NoRedirect().redirect_request(urllib.request.Request("https://example.workers.dev"),None,302,"Found",{},"https://other.example")
     except urllib.error.HTTPError: pass
     else: raise AssertionError("Redirect accepted")
-    fixture={"schema_version":1,"agent_version":"0.1.0-alpha.2","host":"node-a","generated_at":1,"metrics":{"cpu_pct":0,"memory_pct":0,"disk_pct":0,"uptime_seconds":1,"load_1":0,"load_5":0,"load_15":0},"history":[],"containers":{"synthetic-private-container":True},"targets":{"docker":True},"infrastructure":{}}
+    fixture={"schema_version":1,"agent_version":"0.1.0-alpha.2","host":"node-a","generated_at":1,"metrics":{"cpu_pct":0,"ram_pct":0,"disk_pct":0,"ram_total_bytes":100,"disk_free_bytes":100,"uptime_seconds":1},"history":{"cpu":[],"ram":[]},"containers":{"synthetic-private-container":True},"targets":{"docker":True},"infrastructure":{}}
     assert set(fixture)=={"schema_version","agent_version","host","generated_at","metrics","history","containers","targets","infrastructure"} and fixture["host"]=="node-a"
     print("SELF-TEST PASS: token/quota/URL negatives, fixture shape, TLS, no-proxy, no-redirect; no network/subprocesses.")
 
