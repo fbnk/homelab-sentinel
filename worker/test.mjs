@@ -177,6 +177,25 @@ test("DNS/VIP: fresh owner, conflict, missing observations and stale members",as
   assert.equal(stale.hosts["node-a"].state,"stale");
   assert.deepEqual(stale.dns,{state:"unknown",owner:null,reason:"missing_or_stale_host"});
 });
+test("DNS/VIP: stale member suppresses an otherwise decisive fresh VIP conflict",async()=>{
+  const env=environment();
+  const third="d".repeat(64);
+  env.WRITE_TOKENS=JSON.stringify({"node-a":one,"node-b":two,"node-c":third});
+  env.DNS_HOSTS='["node-a","node-b","node-c"]';
+
+  assert.equal((await upload(env,"node-a",one,snapshot("node-a",true))).status,204);
+  assert.equal((await upload(env,"node-b",two,snapshot("node-b",true))).status,204);
+
+  const stale={...snapshot("node-c",false),generated_at:now-541};
+  assert.equal((await upload(env,"node-c",third,stale,now-541)).status,204);
+
+  const body=await(await status(env)).json();
+  assert.equal(body.hosts["node-a"].state,"fresh");
+  assert.equal(body.hosts["node-b"].state,"fresh");
+  assert.equal(body.hosts["node-c"].state,"stale");
+  assert.deepEqual(body.dns,
+    {state:"unknown",owner:null,reason:"missing_or_stale_host"});
+});
 test("malformed stored record and backend failure",async()=>{
   const env=environment();
   env.store.set("sentinel:v1:node-a","bad");
