@@ -128,6 +128,8 @@ test("notification entrypoint: diagnostic probe reads but does not advance or se
   assert.equal(f.writes.length,writeCount);
   assert.deepEqual(f.saved(),saved);
   assert.deepEqual(f.sent,[]);
+  assert.ok(f.logs.includes("sentinel-alert coordinator constructed"));
+  assert.ok(f.logs.includes("sentinel-alert coordinator probe_state_inactive"));
   assert.ok(f.logs.includes("sentinel-alert coordinator probe_ok"));
   f.env.PUSHOVER_USER_KEY="invalid";
   await f.run(503,"/probe");
@@ -140,6 +142,7 @@ test("notification entrypoint: diagnostic probe reads but does not advance or se
 
 test("notification entrypoint: stale/unknown/never-seen heartbeat and reconstructed coordinator",async t=>{
   const f=fixture(t);
+  f.env.ALERT_DIAGNOSTICS="true";
   await f.upload();await f.run();
   assert.deepEqual(f.messages(),[]);
   assert.deepEqual(f.saved().rows["node-b:heartbeat"],{active:false,pending:0,stamp:0,value:"unknown"});
@@ -149,10 +152,17 @@ test("notification entrypoint: stale/unknown/never-seen heartbeat and reconstruc
   assert.deepEqual(f.messages(),["ALERT | node-a | Heartbeat"]);
   assert.equal(f.sent[0].saved.rows["node-a:heartbeat"].active,true);
   const original=f.coordinator(), saved=f.saved(), writeCount=f.writes.length;
+  assert.equal(f.logs.filter(x=>x==="sentinel-alert coordinator constructed").length,1);
   f.restart();
   assert.notEqual(f.coordinator(),original);
-  f.at(601);await f.run(); // The persisted 60-second guard survives reconstruction.
-  assert.equal(f.writes.length,writeCount);assert.deepEqual(f.saved(),saved);
+  f.env.ALERTS_ENABLED="false";
+  f.at(601);await f.run(204,"/probe");
+  assert.equal(f.logs.filter(x=>x==="sentinel-alert coordinator constructed").length,2);
+  assert.ok(f.logs.includes("sentinel-alert coordinator probe_state_active"));
+  assert.deepEqual(f.saved(),saved);
+  assert.equal(f.writes.length,writeCount);
+  assert.equal(f.sent.length,1); // Probe neither writes nor delivers.
+  f.env.ALERTS_ENABLED="true";
   f.at(660);await f.run(); // Same stale snapshot, outside the interval.
   assert.equal(f.saved().lastCycle,start+660);
   assert.equal(f.saved().rows["node-a:heartbeat"].active,true);
