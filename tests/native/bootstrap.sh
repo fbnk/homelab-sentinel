@@ -14,15 +14,15 @@ ROOT_STAGER="$(cat <<'PY'
 import fcntl, hashlib, os, platform, signal, socket, stat, subprocess, sys
 from pathlib import Path
 
-RUNNER_COMMIT = "085abf8708e41fadb6c3261c463dcb2efbf69819"
-RUNNER_TREE = "7805fd98e66145be17144c755da7d8ab8ed7dff3"
+RUNNER_COMMIT = "6b8fba77c85bd44f482208a537028914430d9f69"
+RUNNER_TREE = "ef9a11ac520b10dce1291ea0c6ff3cd005b40090"
 RUNTIME_COMMIT = "6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9"
 RUNTIME_TREE = "f1cdceea1822f53f9a009a726e7b3a1b20b74101"
 RUNNER_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-runner")
 RUNTIME_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-source")
 LOCK = Path("/run/homelab-sentinel-native-acceptance.lock")
 RUNNER = (
-    ("common.py", "bc81cc9b7d7364d67217ebc7ad496e0ecd1cb9c4", 37683),
+    ("common.py", "bfbe65b5d322b516e4221b2d6d0a00ffa2011bc4", 37776),
     ("rollback_runner.py", "836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749),
     ("sandbox_runner.py", "0cffe2dec083035304211cf2d69947753861ff73", 51298),
 )
@@ -305,7 +305,7 @@ python3 - "$ROOT" <<'PY' | sudo /usr/bin/python3 -I -c "$ROOT_STAGER" "$MODE" "$
 import hashlib, subprocess, sys
 root = sys.argv[1]
 manifest = (
-    ("bc81cc9b7d7364d67217ebc7ad496e0ecd1cb9c4", 37683),
+    ("bfbe65b5d322b516e4221b2d6d0a00ffa2011bc4", 37776),
     ("836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749),
     ("0cffe2dec083035304211cf2d69947753861ff73", 51298),
     ("e2b4f4e943c3f9af1ab3f9507154e4765c3bb730", 43057),
