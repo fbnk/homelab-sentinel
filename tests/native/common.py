@@ -378,8 +378,9 @@ def write_safe_diagnostic(phase: str, exc: BaseException, *, directory: Path | N
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
-                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or stat.S_IMODE(info.st_mode) != 0o600
+                or (directory is None and (info.st_uid != 0 or info.st_gid != 0))):
             raise SafetyError("Diagnostic artifact identity mismatch")
         with os.fdopen(fd, "wb", closefd=False) as stream:
             stream.write(payload)
@@ -717,6 +718,7 @@ def assert_uninstalled(installer):
 
 
 def configure_synthetic_upload(installer):
+    set_diagnostic_context("UPLOAD", "CONFIG_WRITE")
     installer.upload_preflight(TEST_HOST)
     config = ETC / "agent.toml"
     config_info = os.lstat(config)
