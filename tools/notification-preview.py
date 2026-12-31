@@ -214,7 +214,7 @@ class Operator:
     def wait_healthy(self):
         deadline=self.started+15*60; last=time.monotonic(); self.upload()
         while time.monotonic()<deadline and not self.stop_done.is_set():
-            ans=input(f"Inspect Logs: healthy cycle processed node-a=fresh/node-b=unknown, no push? HEALTHY {self.run} or WAIT {self.run}: ").strip()
+            ans=bounded_input(f"Inspect Logs: healthy cycle processed node-a=fresh/node-b=unknown, no push? HEALTHY {self.run} or WAIT {self.run}: ",min(deadline,time.monotonic()+120))
             if self.stop_requested.is_set() or time.monotonic()>=deadline: raise Hold("Healthy-cycle window ended.")
             if ans==f"HEALTHY {self.run}": self.record("healthy_cycle",processed=True,node_a_fresh=True,node_b_unknown=True,no_push=True); return
             if ans!=f"WAIT {self.run}": raise Hold("Healthy cycle not confirmed.")
@@ -243,9 +243,9 @@ class Operator:
         self.record("provider_identity",constructor_count=int(count),same_do_id=True,distinct_request_ids=True,active_probe_correlated=True,no_probe_write=True,no_probe_send=True)
         self.deploy_state(True,True)
         if self.stop_requested.is_set(): raise Hold("Automatic T+55 stop.")
-        if input(f"Delete only sentinel:v1:node-a in this KV namespace (DELETE-KV {self.run}): ").strip()!=f"DELETE-KV {self.run}": raise Hold("KV deletion not authorized.")
+        if bounded_input(f"Delete only sentinel:v1:node-a in this KV namespace (DELETE-KV {self.run}): ",self.started+55*60)!=f"DELETE-KV {self.run}": raise Hold("KV deletion not authorized.")
         with self.lock:
-            if self.stop_requested.is_set(): raise Hold("Automatic T+55 stop.")
+            if self.stop_requested.is_set() or time.monotonic()>=self.started+55*60: raise Hold("Automatic T+55 stop; KV deletion prohibited.")
             self.cmd(["kv","key","delete","sentinel:v1:node-a","--namespace-id",self.kv_id,"--remote","--config",self.cfg],interactive=True)
         self.wait("node-a","unknown",time.monotonic()+8*60); time.sleep(125)
         if self.stop_requested.is_set(): raise Hold("Automatic T+55 stop.")
@@ -262,19 +262,25 @@ class Operator:
         if self.started is not None and not self.stop_done.is_set(): self.stop()
         if self.stop_error: raise Hold("Stop deployment failed; do not delete resources. Use emergency/Dashboard Not-Aus.")
         if self.timer: self.timer.cancel()
+        deadline=self.started+90*60 if self.started is not None else None
         wait=max(0,900-(time.monotonic()-self.stopped)) if self.stopped is not None else 0
-        if wait: print(f"Waiting {int(wait)}s for Cron stop propagation."); time.sleep(wait)
-        if self.started is not None and time.monotonic()-self.started>90*60: raise Hold("90-minute deadline passed; leave resources disabled for manual cleanup.")
-        if input(f"Confirm no scheduled invocations/delivery attempts after propagation (PROPAGATED {self.run}): ").strip()!=f"PROPAGATED {self.run}": raise Hold("Propagation not confirmed; leave resources disabled.")
-        if self.started is not None and self.started+90*60-time.monotonic()<12*60: raise Hold("Less than 12 minutes remain for bounded rollback; leave resources disabled for manual cleanup.")
+        if wait:
+            if deadline is not None and time.monotonic()+wait>=deadline: raise Hold("Propagation window exceeds 90-minute deadline; leave disabled.")
+            print(f"Waiting {int(wait)}s for Cron stop propagation."); time.sleep(wait)
+        if deadline is not None and time.monotonic()>=deadline: raise Hold("90-minute deadline passed; no deletion permitted.")
+        if deadline is not None and bounded_input(f"Confirm no scheduled invocations/delivery attempts after propagation (PROPAGATED {self.run}): ",deadline)!=f"PROPAGATED {self.run}": raise Hold("Propagation not confirmed; leave resources disabled.")
+        if deadline is not None and deadline-time.monotonic()<12*60: raise Hold("Less than 12 minutes remain; leave resources disabled.")
         print("Exact cleanup inventory:",self.worker,self.kvslug,self.kv_id)
         has_worker=self.present_worker() if self.worker_created else False
         if has_worker: self.cmd(["delete","--dry-run","--name",self.worker,"--config",self.cfg],timeout=60,show=True)
-        if input(f"Delete ONLY this preview Worker and its exact KV namespace (DELETE {self.run}): ").strip()!=f"DELETE {self.run}": raise Hold("Cleanup not authorized; resources remain disabled.")
+        if deadline is not None and bounded_input(f"Delete ONLY this adopted preview Worker and its exact KV namespace (DELETE {self.run}): ",deadline)!=f"DELETE {self.run}": raise Hold("Cleanup not authorized; resources remain disabled.")
+        if deadline is not None and time.monotonic()>=deadline: raise Hold("90-minute deadline passed; no deletion permitted.")
         if has_worker:
             self.cmd(["delete","--name",self.worker,"--config",self.cfg],interactive=True)
+            if deadline is not None and time.monotonic()>=deadline: raise Hold("90-minute deadline passed; KV deletion prohibited.")
             if self.present_worker(): raise Hold("Worker still in deployment inventory; cleanup HOLD.")
         if self.kv_created and self.present_kv():
+            if deadline is not None and time.monotonic()>=deadline: raise Hold("90-minute deadline passed; KV deletion prohibited.")
             self.cmd(["kv","namespace","delete","--namespace-id",self.kv_id,"--config",self.cfg],interactive=True)
             if self.present_kv(): raise Hold("KV namespace still present; cleanup HOLD.")
         self.record("rollback",worker_absent=True,kv_absent=True,commands_succeeded=True)
@@ -353,17 +359,11 @@ def main():
     except KeyboardInterrupt:
         print("INTERRUPTED: stopping alerts/Cron.",file=sys.stderr)
         if op.worker_created and op.cfg.exists(): op.stop()
-        if op.kv_created and not op.stop_error and not op.cleanup_attempted:
-            try: op.cleanup()
-            except Exception as e: print("CLEANUP HOLD:",e,file=sys.stderr)
         if op.cfg.exists(): print("Emergency command: python3 tools/notification-preview.py --emergency-config",op.cfg,file=sys.stderr)
         return 2
     except Exception as e:
         print("HOLD:",e,file=sys.stderr)
         if op.worker_created and op.cfg.exists() and not op.stop_done.is_set(): op.stop()
-        if op.kv_created and not op.stop_error and not op.cleanup_attempted:
-            try: op.cleanup()
-            except Exception as ce: print("CLEANUP HOLD:",ce,file=sys.stderr)
         if op.cfg.exists(): print("Emergency command: python3 tools/notification-preview.py --emergency-config",op.cfg,file=sys.stderr)
         if op.kvslug and not op.kv_created: print("Existing HS9 KV was not adopted; no resource was created or deleted. Verify only the exact configured KV ID/title in Dashboard:",op.kvslug,file=sys.stderr)
         return 2
