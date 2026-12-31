@@ -379,7 +379,7 @@ def main():
     except KeyboardInterrupt:
         print("INTERRUPTED: stopping alerts/Cron.",file=sys.stderr)
         if op.worker_created and op.cfg.exists(): op.stop()
-        if op.cfg.exists(): print("Emergency command: python3 tools/notification-preview.py --emergency-config",op.cfg,file=sys.stderr)
+        if op.worker_created and op.cfg.exists(): print("Emergency command: python3 tools/notification-preview.py --emergency-config",op.cfg,file=sys.stderr)
         return 2
     except Exception as e:
         print("HOLD:",e,file=sys.stderr)
