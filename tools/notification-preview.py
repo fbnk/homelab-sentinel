@@ -384,7 +384,7 @@ def main():
     except Exception as e:
         print("HOLD:",e,file=sys.stderr)
         if op.worker_created and op.cfg.exists() and not op.stop_done.is_set(): op.stop()
-        if op.cfg.exists(): print("Emergency command: python3 tools/notification-preview.py --emergency-config",op.cfg,file=sys.stderr)
+        if op.worker_created and op.cfg.exists(): print("Emergency command: python3 tools/notification-preview.py --emergency-config",op.cfg,file=sys.stderr)
         if op.kvslug and not op.kv_created: print("Existing HS9 KV was not adopted; no resource was created or deleted. Verify only the exact configured KV ID/title in Dashboard:",op.kvslug,file=sys.stderr)
         return 2
     return 0
