@@ -30,6 +30,7 @@ from common import (
     remove_retained_config, retained_snapshot, systemctl, show, uninstall_managed,
     UploadHelperSequence, tcp_nonce_gate, validate_peer_payload, attempt_owned_stops,
     verify_staged_sources, write_safe_diagnostic, credential_properties,
+    set_diagnostic_context, set_secondary_diagnostic, get_diagnostic_context,
 )
 
 PROBE_DIR = Path("/opt/sentinel-alpha3-native-probe")
@@ -249,6 +250,7 @@ def assert_override_only(unit, baseline, override):
 
 
 def assert_loaded_probe(unit, expected_argv, override):
+    set_diagnostic_context("MANAGER", "EXECSTART_READBACK")
     if show(unit, "LoadState") != "loaded" or show(unit, "NeedDaemonReload") != "no":
         raise SafetyError("Probe unit is not loaded from the current manager configuration")
     if show(unit, "FragmentPath") != str(Path("/etc/systemd/system") / unit):
@@ -431,6 +433,7 @@ def result_listener():
 
 
 def remove_result_socket(server, path, snapshot):
+    set_diagnostic_context("CLEANUP", "RESULT_SOCKET_CLEANUP")
     server.close()
     assert_not_mountpoint(path)
     info = os.lstat(path)
@@ -452,6 +455,7 @@ def result_listener_pair():
 
 
 def install_override(unit, role, nonce, args):
+    set_diagnostic_context("START", "OVERRIDE_CREATE")
     directory = Path("/run/systemd/system") / (unit + ".d")
     if os.path.lexists(directory):
         raise SafetyError("Unexpected runtime unit drop-in directory")
@@ -518,6 +522,7 @@ def proc_effective_gid(pid):
 
 
 def authenticate_report(server, unit, role, nonce, phase, expected_checks, expected_pid=None, expected_invocation=None):
+    set_diagnostic_context("AUTH", "PEER_IDENTITY")
     conn, _ = server.accept()
     conn.settimeout(20)
     try:
@@ -537,10 +542,12 @@ def authenticate_report(server, unit, role, nonce, phase, expected_checks, expec
         if (peer_uid != proc_uid or peer_gid != proc_gid
                 or proc_cgroup != cgroup or proc_invocation != invocation):
             raise SafetyError("Probe peer credentials, cgroup or invocation do not match systemd")
+        set_diagnostic_context("REPORT", "PROBE_FRAME")
         raw = conn.makefile("rb").readline(8193)
         if len(raw) > 8192 or not raw.endswith(b"\n"):
             raise SafetyError("Probe report framing invalid")
         report = json.loads(raw)
+        set_diagnostic_context("REPORT", "PROBE_PAYLOAD")
         validate_peer_payload(
             report, role=role, phase=phase, nonce=nonce, pid=peer_pid,
             uid=peer_uid, invocation=invocation, cgroup=cgroup,
@@ -554,6 +561,7 @@ def authenticate_report(server, unit, role, nonce, phase, expected_checks, expec
             raise SafetyError("Probe process identity changed while authenticating report")
         if peer_gid != 0 and role.startswith("helper"):
             raise SafetyError("Helper probe peer group identity mismatch")
+        set_diagnostic_context("REPORT", "REPORT_AUTHENTICATED")
         return conn, report, peer_pid, invocation, cgroup
     except BaseException:
         conn.close()
@@ -568,6 +576,7 @@ def send_ack(conn, nonce, token=None):
 
 
 def wait_inactive_success(unit, pid, invocation, timeout=80):
+    set_diagnostic_context("INACTIVE", "INACTIVE_SUCCESS")
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if show(unit, "ActiveState") == "inactive":
@@ -581,6 +590,7 @@ def wait_inactive_success(unit, pid, invocation, timeout=80):
 
 
 def stop_own_invocation(unit, pid, invocation):
+    set_diagnostic_context("CLEANUP", "OWNED_STOP")
     current_pid = show(unit, "MainPID")
     current_invocation = show(unit, "InvocationID")
     state = show(unit, "ActiveState")
@@ -610,25 +620,42 @@ def run_oneshot(unit, role, canary, host_tmp_record, host_inode, baseline):
     override = override_snapshot = expected_argv = None
     pid = invocation = None
     try:
+        set_diagnostic_context("START", "OVERRIDE_CREATE")
         override, override_snapshot, expected_argv = install_override(unit, role, nonce, args)
+        set_diagnostic_context("MANAGER", "DAEMON_RELOAD")
         systemctl("daemon-reload")
+        set_diagnostic_context("MANAGER", "OVERRIDE_READBACK")
         assert_override_only(unit, baseline, override)
         assert_loaded_probe(unit, expected_argv, override)
         assert_host_tmp_control(host_tmp_record)
+        set_diagnostic_context("START", "START_REQUEST")
         systemctl("start", "--no-block", unit, timeout=5)
+        set_diagnostic_context("START", "LIVE_INVOCATION")
         pid, invocation, _ = wait_live_invocation(unit)
         conn, report, _, _, _ = authenticate_report(server, unit, role, nonce, "final", EXPECTED[role], pid, invocation)
+        set_diagnostic_context("ACK", "ACK_SEND")
         send_ack(conn, nonce)
         conn.close()
         wait_inactive_success(unit, pid, invocation)
         assert_host_tmp_control(host_tmp_record)
         return override, override_snapshot
     except BaseException:
+        primary = sys.exc_info()[1]
         if pid is not None and invocation is not None:
-            stop_own_invocation(unit, pid, invocation)
-        raise
+            try:
+                stop_own_invocation(unit, pid, invocation)
+            except BaseException:
+                set_secondary_diagnostic("CLEANUP", "OWNED_STOP")
+        raise primary
     finally:
-        remove_result_socket(server, socket_path, socket_snapshot)
+        active_error = sys.exc_info()[0] is not None
+        try:
+            remove_result_socket(server, socket_path, socket_snapshot)
+        except BaseException:
+            if active_error:
+                set_secondary_diagnostic("CLEANUP", "RESULT_SOCKET_CLEANUP")
+            else:
+                raise
 
 
 def assert_credential_host_control(token):
@@ -746,6 +773,7 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
             helper_conn.close()
         if upload_conn is not None:
             upload_conn.close()
+        primary = sys.exc_info()[1]
         stop_errors = attempt_owned_stops(
             (
                 (helper_unit, helper_pid, helper_invocation),
@@ -754,12 +782,8 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
             stop_own_invocation,
         )
         if stop_errors:
-            summary = ", ".join(f"{unit_name}:{failure}" for unit_name, failure in stop_errors)
-            raise SafetyError(
-                "One or more owned probe invocations could not be safely stopped "
-                f"({summary}); evidence preserved"
-            )
-        raise
+            set_secondary_diagnostic("CLEANUP", "OWNED_STOP")
+        raise primary
     finally:
         if tcp is not None:
             tcp.close()
@@ -773,10 +797,14 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
             except BaseException:
                 socket_errors.append(socket_path_obj.name)
         if socket_errors:
-            raise SafetyError("One or more owned result sockets could not be safely removed")
+            if sys.exc_info()[0] is not None:
+                set_secondary_diagnostic("CLEANUP", "RESULT_SOCKET_CLEANUP")
+            else:
+                raise SafetyError("One or more owned result sockets could not be safely removed")
 
 
 def remove_overrides(records, baselines):
+    set_diagnostic_context("CLEANUP", "OVERRIDE_CLEANUP")
     # Verify every exact file and parent directory before the first unlink.
     for path, snapshot in records:
         directory = path.parent
@@ -805,6 +833,7 @@ def remove_overrides(records, baselines):
 
 
 def cleanup_probe(canary_record, host_tmp_record, probe_snapshot, recovery_snapshot):
+    set_diagnostic_context("CLEANUP", "FIXTURE_CLEANUP")
     canary_dir, canary, (file_snapshot, dir_snapshot) = canary_record
     assert_not_mountpoint(canary_dir)
     assert_not_mountpoint(canary)
@@ -868,14 +897,21 @@ def main():
     overrides = []
     baselines = {}
     try:
+        set_diagnostic_context("PREPARE", "STAGED_SOURCE_VERIFY")
         host_guard(args.confirm_disposable_test01)
         guarded = True
         verify_staged_sources(Path(__file__))
+        set_diagnostic_context("INSTALL", "INSTALLER_LOAD")
         installer = load_installer(STAGE)
+        set_diagnostic_context("PREPARE", "INITIAL_STATE")
         assert_initially_clean(installer)
+        set_diagnostic_context("PREPARE", "NETWORK_CONTROL")
         host_network_controls()
+        set_diagnostic_context("PREPARE", "PROBE_CREATE")
         probe_snapshot = create_probe()
+        set_diagnostic_context("PREPARE", "CANARY_CREATE")
         canary_record = create_canary()
+        set_diagnostic_context("PREPARE", "HOST_TMP_CREATE")
         host_tmp_record = create_host_tmp_canary()
         canary_dir, canary, _ = canary_record
         host_tmp, _ = host_tmp_record
@@ -883,8 +919,11 @@ def main():
         print("HOST GUARD: PASS (test01)")
         print("PINNED RUNTIME: PASS (6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9)")
 
+        set_diagnostic_context("INSTALL", "INSTALL_PREFLIGHT")
         installer.preflight(True, source=STAGE)
+        set_diagnostic_context("INSTALL", "INSTALL_PLAN")
         local_files = installer.plan("acceptance-01", source=STAGE, with_helper=True)
+        set_diagnostic_context("INSTALL", "INSTALL_WRITE")
         installer.install(local_files)
         installer.check_stopped_units(local_files)
         assert_timer_baseline(installer)
@@ -892,8 +931,10 @@ def main():
         enable_synthetic_helper(local_files[ETC / "agent.toml"])
         local_retained = retained_snapshot()
         collector, helper = installer.SERVICE, installer.HELPER_SERVICE
+        set_diagnostic_context("MANAGER", "UNIT_MANAGER_READBACK")
         baselines[collector] = unit_properties(collector)
         baselines[helper] = unit_properties(helper)
+        set_diagnostic_context("LOCAL", "UNIT_POLICY")
         local_policy = baselines[collector]
         helper_policy = baselines[helper]
         if (local_policy["DynamicUser"] != "yes" or local_policy["PrivateNetwork"] != "yes"
@@ -907,11 +948,16 @@ def main():
                 or "AF_UNIX" not in helper_policy["RestrictAddressFamilies"]
                 or helper_policy["LoadCredential"]):
             raise SafetyError("Helper unit policy does not match the reviewed runtime")
-        local_rec, local_helper = run_oneshot(collector, "local", canary, host_tmp_record, host_inode, baselines[collector]), run_oneshot(helper, "helper", canary, host_tmp_record, host_inode, baselines[helper])
+        set_diagnostic_context("LOCAL", "PROBE_CHECK_LOCAL")
+        local_rec = run_oneshot(collector, "local", canary, host_tmp_record, host_inode, baselines[collector])
+        set_diagnostic_context("LOCAL", "PROBE_CHECK_HELPER")
+        local_helper = run_oneshot(helper, "helper", canary, host_tmp_record, host_inode, baselines[helper])
         overrides.extend((local_rec, local_helper))
+        set_diagnostic_context("CLEANUP", "OVERRIDE_CLEANUP")
         remove_overrides(overrides, baselines)
         overrides.clear()
         baselines.clear()
+        set_diagnostic_context("CLEANUP", "MANAGED_CLEANUP")
         uninstall_managed(installer)
         remove_retained_config(local_retained)
         local_recovery = os.lstat(RECOVERY_DIR)
@@ -924,8 +970,11 @@ def main():
         os.chmod(RECOVERY_DIR, 0o755)
         upload_recovery_info = os.lstat(RECOVERY_DIR)
         upload_recovery_snapshot = (upload_recovery_info.st_dev, upload_recovery_info.st_ino, upload_recovery_info.st_uid, upload_recovery_info.st_gid, stat.S_IMODE(upload_recovery_info.st_mode), upload_recovery_info.st_nlink)
+        set_diagnostic_context("UPLOAD", "INSTALL_PREFLIGHT")
         installer.preflight(True, source=STAGE)
+        set_diagnostic_context("UPLOAD", "INSTALL_PLAN")
         upload_files = installer.plan("acceptance-01", source=STAGE, with_helper=True)
+        set_diagnostic_context("UPLOAD", "INSTALL_WRITE")
         installer.install(upload_files)
         installer.check_stopped_units(upload_files)
         assert_timer_baseline(installer)
@@ -934,24 +983,32 @@ def main():
         enable_synthetic_helper(upload_config_expected)
         upload_retained = retained_snapshot()
         installer.check_stopped_units(installer.verified_inventory(safe_read_regular(APP / installer.MANIFEST_NAME, max_bytes=1024 * 1024)))
+        set_diagnostic_context("MANAGER", "UNIT_MANAGER_READBACK")
         baselines[collector] = unit_properties(collector)
         baselines[helper] = unit_properties(helper)
+        set_diagnostic_context("UPLOAD", "UNIT_POLICY")
         if (baselines[collector]["LoadCredential"] != (
                 ("write_token", str(ETC / "write-token")),
             )
                 or baselines[helper]["LoadCredential"]):
             raise SafetyError("Upload credential mapping differs from the exact synthetic policy")
+        set_diagnostic_context("UPLOAD", "PROBE_CHECK_UPLOAD")
         upload_records = start_upload_and_probe(
             collector, helper, canary, host_tmp_record, host_inode, token,
             baselines[collector], baselines[helper])
         overrides.extend(upload_records)
+        set_diagnostic_context("CLEANUP", "OVERRIDE_CLEANUP")
         remove_overrides(overrides, baselines)
         overrides.clear()
         baselines.clear()
+        set_diagnostic_context("CLEANUP", "MANAGED_CLEANUP")
         uninstall_managed(installer)
+        set_diagnostic_context("CLEANUP", "FIXTURE_CLEANUP")
         remove_retained_config(upload_retained)
 
+        set_diagnostic_context("CLEANUP", "FIXTURE_CLEANUP")
         cleanup_probe(canary_record, host_tmp_record, probe_snapshot, upload_recovery_snapshot)
+        set_diagnostic_context("CLEANUP", "STAGE_CLEANUP")
         remove_generated_tree(STAGE)
         remove_generated_tree(RUNNER_STAGE)
         print("UPLOAD COLLECTOR + LIVE-CREDENTIAL HELPER ISOLATION: PASS")
@@ -959,12 +1016,23 @@ def main():
         print("RESULT: PASS (active native probes of installed-unit policy)")
         return 0
     except BaseException as exc:
+        stage_id, check_id, secondary = get_diagnostic_context()
         if guarded:
             try:
                 write_safe_diagnostic("sandbox", exc)
             except OSError:
-                pass
-        print(f"RESULT: HOLD (failure class {type(exc).__name__}); state and evidence preserved", file=sys.stderr)
+                stage_id, check_id = "CLEANUP", "DIAGNOSTIC_WRITE"
+        failure_class = type(exc).__name__
+        if failure_class not in {"SafetyError", "TimeoutExpired", "CalledProcessError",
+                                 "OSError", "PermissionError", "FileNotFoundError",
+                                 "ValueError", "TypeError", "JSONDecodeError",
+                                 "AssertionError"}:
+            failure_class = "OTHER"
+        print(f"RESULT: HOLD (stage_id={stage_id} check_id={check_id} failure_class={failure_class}); state and evidence preserved",
+              file=sys.stderr)
+        if secondary is not None:
+            print(f"SECONDARY: stage_id={secondary[0]} check_id={secondary[1]}",
+                  file=sys.stderr)
         return 1
 
 
