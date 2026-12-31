@@ -5,7 +5,7 @@ set -euo pipefail
 [[ "$(cat /proc/1/comm)" == systemd ]] || { echo "HOLD: systemd must be PID 1." >&2; exit 2; }
 MODE="$1"
 case "$MODE" in rollback|sandbox) ;; *) echo "Usage: bash tests/native/bootstrap.sh {rollback|sandbox}" >&2; exit 2;; esac
-printf 'Disposable test01 only. Type TEST01-NATIVE-ACCEPTANCE to continue: '
+printf 'Disposable test01 only. Eingabe erwartet: TEST01-NATIVE-ACCEPTANCE + Enter: '
 read -r CONSENT
 [[ "$CONSENT" == TEST01-NATIVE-ACCEPTANCE ]] || { echo "HOLD: consent not given." >&2; exit 2; }
 ROOT="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
@@ -305,9 +305,9 @@ python3 - "$ROOT" <<'PY' | sudo /usr/bin/python3 -I -c "$ROOT_STAGER" "$MODE" "$
 import hashlib, subprocess, sys
 root = sys.argv[1]
 manifest = (
-    ("a0cbc9dad3a0a3e64b437d24383e36f8cdb06a41", 29448),
+    ("719e2c3a42880bdb3b5bd7f747c7d0b022976ce7", 33881),
     ("836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749),
-    ("e6593127ab7c6e8cbe7d401b656357cf87dc4592", 45898),
+    ("ec464947269dde5a67fca7d5d220749ccbbe693a", 46300),
     ("e2b4f4e943c3f9af1ab3f9507154e4765c3bb730", 43057),
     ("39a7de384c774fbd447e99e395bace10566ad9a7", 994),
     ("5997dc1b55224ceb9d18c100af93831aa0f99c2d", 205),
