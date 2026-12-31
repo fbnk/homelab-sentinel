@@ -542,12 +542,18 @@ def authenticate_report(server, unit, role, nonce, phase, expected_checks, expec
         if (peer_uid != proc_uid or peer_gid != proc_gid
                 or proc_cgroup != cgroup or proc_invocation != invocation):
             raise SafetyError("Probe peer credentials, cgroup or invocation do not match systemd")
-        set_diagnostic_context("REPORT", "PROBE_FRAME")
+        set_diagnostic_context("PARSER", "PROBE_FRAME")
         raw = conn.makefile("rb").readline(8193)
         if len(raw) > 8192 or not raw.endswith(b"\n"):
             raise SafetyError("Probe report framing invalid")
         report = json.loads(raw)
-        set_diagnostic_context("REPORT", "PROBE_PAYLOAD")
+        probe_check = {
+            "local": "PROBE_CHECK_LOCAL",
+            "helper": "PROBE_CHECK_HELPER",
+            "upload": "PROBE_CHECK_UPLOAD",
+            "helper-upload": "PROBE_CHECK_HELPER_UPLOAD",
+        }[role]
+        set_diagnostic_context("PROBE", probe_check)
         validate_peer_payload(
             report, role=role, phase=phase, nonce=nonce, pid=peer_pid,
             uid=peer_uid, invocation=invocation, cgroup=cgroup,
