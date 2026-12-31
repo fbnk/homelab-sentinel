@@ -10,7 +10,7 @@ const exact = (x, fields) => x !== null && typeof x === "object" &&
 const stamp = x => Number.isSafeInteger(x) && x >= 0;
 const signature = (status,members) => JSON.stringify([Object.keys(status.hosts).sort(),members]);
 
-function validState(saved, status, members, now) {
+export function validState(saved, status, members, now) {
   if (!exact(saved,["version","signature","lastCycle","rows"]) || saved.version !== 1 ||
       saved.signature !== signature(status,members) || !stamp(saved.lastCycle) ||
       saved.lastCycle > now + 30) return false;
