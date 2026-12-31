@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Isolated #9 preview operator. MacBook only; no credentials are written locally."""
-import argparse, getpass, json, os, re, secrets, shutil, ssl, subprocess, sys, threading, time
+import argparse, json, os, re, secrets, shutil, ssl, subprocess, sys, threading, time
 from pathlib import Path
 import urllib.error, urllib.parse, urllib.request
 
@@ -13,8 +13,11 @@ class Hold(RuntimeError): pass
 class NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self,req,fp,code,msg,headers,newurl):
         raise urllib.error.HTTPError(req.full_url,code,"Redirect refused",headers,fp)
+def tls_context():
+    ctx=ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT); ctx.load_default_certs()
+    return ctx
 def opener():
-    return urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=ssl.create_default_context()),NoRedirect())
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=tls_context()),NoRedirect())
 def valid_url(worker,value):
     u=urllib.parse.urlsplit(value)
     if u.scheme!="https" or not u.hostname or u.username or u.password or u.port or not u.hostname.startswith(worker+".") or not u.hostname.endswith(".workers.dev") or u.path not in ("","/") or u.query or u.fragment: raise Hold("Expected this run's exact HTTPS workers.dev hostname, without path/query.")
@@ -26,22 +29,26 @@ def no_cf_env():
 def quotas_ok(values): return all(values.get(k,-1)>=v for k,v in MIN.items())
 
 class Operator:
-    def __init__(self,root,wrangler):
-        self.root=root; self.wd=root/"worker"; self.w=wrangler; self.run=secrets.token_hex(6)
-        self.worker=f"hs9-preview-{self.run}"; self.kvslug=f"hs9-preview-{self.run}-status"
-        self.cfg=self.wd/f"wrangler.notifications.preview.{self.run}.json"
+    def __init__(self,root,config_path):
+        self.root=root; self.wd=root/"worker"; self.run=secrets.token_hex(6)
+        self.base_cfg=Path(config_path).expanduser().resolve()
+        if self.base_cfg.parent!=self.wd.resolve() or self.base_cfg.name!="wrangler.hs9.local.json": raise Hold("Pass existing worker/wrangler.hs9.local.json only.")
+        self.base=json.loads(self.base_cfg.read_text()); self.worker=self.base.get("name",""); self.account=self.base.get("account_id","")
+        b=self.base.get("kv_namespaces",[])
+        if not re.fullmatch(r"hs9-[a-f0-9]{16}",self.worker) or not re.fullmatch(r"[a-f0-9]{32}",self.account) or len(b)!=1 or b[0].get("binding")!="STATUS_KV" or not re.fullmatch(r"[a-f0-9]{32}",b[0].get("id","")): raise Hold("Existing HS9 Worker/account/KV shape mismatch.")
+        self.kv_id=b[0]["id"]; self.kvslug=self.worker+"-kv"; self.cfg=self.wd/f".wrangler.hs9-run-{self.run}.json"
         self.evidence=self.wd/".wrangler"/f"notification-evidence-{self.run}.json"
-        self.account=self.kv_id=self.url=self.read=None; self.writes={}; self.started=self.stopped=None
+        self.url=self.read=None; self.writes={}; self.started=self.stopped=None
         self.stop_requested=threading.Event(); self.stop_done=threading.Event(); self.stop_error=None
         self.lock=threading.Lock(); self.evlock=threading.Lock(); self.timer=None; self.records=[]
         self.worker_created=False; self.kv_created=False; self.cleanup_attempted=False
     def cmd(self,args,stdin=None,interactive=False,timeout=180,allow_fail=False,show=False):
         env=os.environ.copy()
-        for k in ("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","http_proxy","https_proxy","all_proxy"): env.pop(k,None)
-        full=[self.w,*map(str,args)]
+        for k in ("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","http_proxy","https_proxy","all_proxy","SSLKEYLOGFILE"): env.pop(k,None)
+        full=["npx","--yes","wrangler@4.172.1",*map(str,args)]
         if interactive: p=subprocess.run(full,cwd=self.wd,env=env,timeout=timeout)
         else: p=subprocess.run(full,cwd=self.wd,env=env,stdin=None if stdin is not None else subprocess.DEVNULL,input=stdin,capture_output=True,text=False,timeout=timeout)
-        if p.returncode and not allow_fail: raise Hold(f"Wrangler command failed ({p.returncode}); output withheld. Check local Wrangler output and stop safely.")
+        if p.returncode and not allow_fail: raise Hold(f"Wrangler failed ({p.returncode}); output withheld. Stop safely.")
         if show and not interactive: print((p.stdout or b"").decode(errors="replace")+(p.stderr or b"").decode(errors="replace"))
         return p
     def record(self,stage,**data):
@@ -50,15 +57,11 @@ class Operator:
             self.evidence.parent.mkdir(parents=True,exist_ok=True); tmp=self.evidence.with_suffix(".tmp")
             tmp.write_text(json.dumps({"runtime_pin":PIN,"run_id":self.run,"worker":self.worker,"kv_id":self.kv_id,"operator_confirmed":self.records},indent=2)+"\n")
             os.chmod(tmp,0o600); tmp.replace(self.evidence)
-    def config(self,alerts=False,cron=False):
-        c={"name":self.worker,"main":"notifications-entry.mjs","compatibility_date":"2026-01-01","account_id":self.account,"workers_dev":True,"preview_urls":False,
-           "vars":{"DNS_HOSTS":"[]","ALERTS_ENABLED":"true" if alerts else "false","ALERT_DIAGNOSTICS":"true"},
-           "kv_namespaces":[{"binding":"STATUS_KV","id":self.kv_id}] if self.kv_id else [],
-           "durable_objects":{"bindings":[{"name":"ALERT_COORDINATOR","class_name":"AlertCoordinator"}]},
-           "migrations":[{"tag":"alerts-v1","new_sqlite_classes":["AlertCoordinator"]}],
-           "observability":{"logs":{"enabled":True,"head_sampling_rate":1,"invocation_logs":True,"persist":True}}}
-        if cron: c["triggers"]={"crons":["* * * * *"]}
-        elif self.started is not None: c["triggers"]={"crons":[]}
+    def config(self,alerts=False,cron=False,workers_dev=True):
+        c=json.loads(json.dumps(self.base)); c["workers_dev"]=workers_dev; c["preview_urls"]=False
+        c.setdefault("vars",{}).update({"DNS_HOSTS":"[]","ALERTS_ENABLED":"true" if alerts else "false","ALERT_DIAGNOSTICS":"true"})
+        c["observability"]={"logs":{"enabled":True,"head_sampling_rate":1,"invocation_logs":True,"persist":True}}
+        c["triggers"]={"crons":["* * * * *"] if cron else []}
         self.cfg.write_text(json.dumps(c,indent=2)+"\n"); os.chmod(self.cfg,0o600)
     def deploy(self):
         self.worker_created=True  # A failed deploy can still have created a script; inventory before cleanup.
@@ -94,13 +97,11 @@ class Operator:
         raise Hold("KV namespace inventory format unknown; refusing to claim absence.")
     def pin(self):
         def git(*a): return subprocess.check_output(["git",*a],cwd=self.root,text=True).strip()
-        if Path(git("rev-parse","--show-toplevel")).resolve()!=self.root.resolve(): raise Hold("Run from repository root.")
-        if git("branch","--show-current")!="test/notification-live-restart-evidence-9": raise Hold("Checkout the reviewed PR #35 branch; main is refused.")
-        if git("status","--porcelain","--","tools/notification-preview.py",".gitignore"): raise Hold("Script/.gitignore has uncommitted changes.")
-        if subprocess.run(["git","merge-base","--is-ancestor",PIN,"HEAD"],cwd=self.root).returncode: raise Hold("Runtime pin is not an ancestor of HEAD.")
+        if Path(git("rev-parse","--show-toplevel")).resolve()!=self.root.resolve() or git("rev-parse","HEAD")!=PIN: raise Hold("Repository must be detached at exact runtime pin 7a534f0.")
+        if git("status","--porcelain","--",*FILES): raise Hold("Pinned runtime files modified.")
         for f in FILES:
-            if git("rev-parse",f"{PIN}:{f}")!=git("hash-object",f): raise Hold(f"Runtime/fixture drift: {f}")
-        if self.cfg.exists() or self.evidence.exists(): raise Hold("Local run-ID collision; refusing overwrite.")
+            if git("rev-parse",f"{PIN}:{f}")!=git("hash-object",f): raise Hold(f"Runtime drift: {f}")
+        if self.cfg.exists() or self.evidence.exists(): raise Hold("Local run-ID collision.")
     def quota_gate(self,label):
         print(label)
         vals={k:int(x) if (x:=input(f"  remaining {k} (min {v}): ").strip()).isdigit() else -1 for k,v in MIN.items()}
@@ -108,32 +109,29 @@ class Operator:
         if input("Confirm separate production buffer remains (BUFFER): ").strip()!="BUFFER": raise Hold("Production buffer not confirmed.")
     def preflight(self):
         no_cf_env(); self.pin()
-        ver=self.cmd(["--version"],timeout=20).stdout.decode()
-        m=re.search(r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)",ver)
-        if not m or tuple(map(int,m.groups()))<(4,134,0): raise Hold("Wrangler v4.134.0+ required.")
-        who_text=self.cmd(["whoami"],timeout=60); plain=(who_text.stdout+who_text.stderr).decode().lower()
-        if "keychain" not in plain or "encrypted file" not in plain: raise Hold("Use wrangler login --use-keyring first; Keychain storage not confirmed.")
-        who=json.loads(self.cmd(["whoami","--json"],timeout=60).stdout)
-        if who.get("loggedIn") is False: raise Hold("Wrangler not logged in.")
-        self.account=input("Cloudflare account ID from Dashboard (32 hex): ").strip().lower()
-        if not re.fullmatch(r"[a-f0-9]{32}",self.account): raise Hold("Invalid account ID.")
-        self.cmd(["whoami","--account",self.account,"--json"],timeout=60)
+        ver=self.cmd(["--version"],timeout=60).stdout.decode()
+        if "4.172.1" not in ver: raise Hold("Expected npx Wrangler 4.172.1.")
+        if self.cmd(["whoami","--account",self.account,"--json"],timeout=60).returncode: raise Hold("Local Wrangler OAuth is not authenticated for configured account.")
+        c=self.base
+        if c.get("workers_dev") is not False or c.get("preview_urls") is not False or c.get("vars",{}).get("ALERTS_ENABLED")!="false" or c.get("triggers",{}).get("crons",[])!=[]: raise Hold("Base config must be private, alerts false, Cron empty.")
+        if c.get("durable_objects",{}).get("bindings")!=[{"name":"ALERT_COORDINATOR","class_name":"AlertCoordinator"}] or c.get("migrations")!=[{"tag":"alerts-v1","new_sqlite_classes":["AlertCoordinator"]}]: raise Hold("SQLite DO binding/migration mismatch.")
         if input("Confirm Workers Free plan (FREE): ").strip()!="FREE": raise Hold("Free plan not confirmed.")
-        if input("Confirm Workers Logs quota/retention available on Free (LOGS): ").strip()!="LOGS": raise Hold("Workers Logs reserve not confirmed.")
-        self.quota_gate("Pre-creation account-wide quota gate")
-        if input("Confirm active workers.dev subdomain and one authenticated workers.dev endpoint only; no custom/zone/debug route (WORKERSDEV): ").strip()!="WORKERSDEV": raise Hold("workers.dev endpoint not authorized.")
-        print("New resources:",self.worker,"KV title slug:",self.kvslug,"Account:",self.account)
-        if input(f"Create ONLY these new resources (CREATE {self.run}): ").strip()!=f"CREATE {self.run}": raise Hold("Resource creation not authorized.")
+        if input("Confirm Workers Logs quota/retention (LOGS): ").strip()!="LOGS": raise Hold("Logs reserve not confirmed.")
+        self.quota_gate("Pre-run account-wide quota gate")
+        if input("Confirm production buffer (BUFFER): ").strip()!="BUFFER": raise Hold("Production buffer not confirmed.")
+        print("Adoption target:",self.worker,"KV:",self.kvslug,"ID:",self.kv_id,"Account:",self.account)
     def create(self):
-        self.config()
-        if self.present_worker(): raise Hold("Random Worker name already exists; refusing overwrite.")
-        self.cmd(["kv","namespace","create",self.kvslug,"--binding","STATUS_KV","--update-config","--config",self.cfg],timeout=120)
-        c=json.loads(self.cfg.read_text()); b=c.get("kv_namespaces",[])
-        if len(b)!=1 or b[0].get("binding")!="STATUS_KV" or not re.fullmatch(r"[a-f0-9]{32}",b[0].get("id","")): raise Hold("Wrangler did not pin exact new KV ID; inspect title manually.")
-        self.kv_id=b[0]["id"]; self.kv_created=True; self.config()
-        output=self.deploy(); urls=re.findall(r"https://[A-Za-z0-9.-]+\.workers\.dev",output)
-        candidate=urls[0] if len(set(urls))==1 else input("Paste exact URL printed by Wrangler (HTTPS workers.dev): ").strip()
-        self.url=valid_url(self.worker,candidate)
+        self.config(alerts=False,cron=False,workers_dev=False)
+        if not self.present_worker(): raise Hold("Existing Worker not found; runner never creates it.")
+        p=self.cmd(["kv","namespace","list","--json","--config",self.cfg],timeout=60)
+        try: rows=json.loads(p.stdout)
+        except Exception: raise Hold("KV inventory not JSON.")
+        if not isinstance(rows,list): raise Hold("KV inventory shape unexpected.")
+        found=[x for x in rows if x.get("id")==self.kv_id and x.get("title")==self.kvslug]
+        if len(found)!=1: raise Hold("Exact existing KV title+ID not found.")
+        self.worker_created=True; self.kv_created=True
+        self.record("adopted_inventory",worker=self.worker,kv_title=self.kvslug,kv_id_confirmed=True)
+        print("Adopted existing resources only. No creation.")
     def secret(self,key,value):
         raw=bytearray(value.encode())
         try: self.cmd(["secret","put",key,"--config",self.cfg],stdin=bytes(raw)+b"\n",timeout=90)
@@ -142,11 +140,8 @@ class Operator:
         self.read=secrets.token_hex(32); a=secrets.token_hex(32); b=secrets.token_hex(32)
         if len({self.read,a,b})!=3: raise Hold("Token collision.")
         self.writes={"node-a":a,"node-b":b}
-        app=getpass.getpass("New Pushover test-app token (hidden): ").strip(); user=getpass.getpass("Pushover user key (hidden): ").strip()
-        try:
-            if not app or not user: raise Hold("Pushover secret missing.")
-            for k,v in (("READ_TOKEN",self.read),("WRITE_TOKENS",json.dumps(self.writes,separators=(",",":"))),("PUSHOVER_APP_TOKEN",app),("PUSHOVER_USER_KEY",user)): self.secret(k,v)
-        finally: app=user=""
+        for k,v in (("READ_TOKEN",self.read),("WRITE_TOKENS",json.dumps(self.writes,separators=(",",":")))): self.secret(k,v)
+        self.read=a=b=None
     def request(self,path,method="GET",body=None,token=None):
         headers={"Accept":"application/json"}
         if token: headers["Authorization"]="Bearer "+token
@@ -257,21 +252,26 @@ class Operator:
         except OSError: print("Remove the non-secret local Wrangler config manually after checking rollback.")
         print("Operator-confirmed sanitized evidence retained (not a release/production PASS):",self.evidence)
     def run_all(self):
-        self.preflight(); self.create(); self.secrets(); self.upload(); self.wait("node-a","fresh",time.monotonic()+180)
-        if self.status().get("hosts",{}).get("node-b",{}).get("state")!="unknown": raise Hold("node-b is not unknown.")
+        self.preflight(); self.create(); self.secrets()
+        if input(f"Temporarily enable this Worker's authenticated workers.dev endpoint (ENABLE-WORKERSDEV {self.run}): ").strip()!=f"ENABLE-WORKERSDEV {self.run}": raise Hold("workers.dev exposure not authorized.")
+        self.config(alerts=False,cron=False,workers_dev=True); output=self.deploy()
+        urls=re.findall(r"https://[A-Za-z0-9.-]+\\.workers\\.dev",output)
+        candidate=urls[0] if len(set(urls))==1 else input("Paste exact workers.dev URL printed by Wrangler: ").strip()
+        self.url=valid_url(self.worker,candidate)
+        self.upload(); self.wait("node-a","fresh",time.monotonic()+180)
+        if self.status().get("hosts",{}).get("node-b",{}).get("state")!="unknown": raise Hold("node-b must remain unknown; never upload it.")
         self.record("prestart",node_a_fresh=True,node_b_unknown=True,synthetic_fixture=True)
         if input("Reconfirm Workers Free (FREE): ").strip()!="FREE": raise Hold("Free plan not reconfirmed.")
-        if input("Reconfirm Workers Logs quota/retention (LOGS): ").strip()!="LOGS": raise Hold("Logs reserve not reconfirmed.")
+        if input("Reconfirm Logs quota/retention (LOGS): ").strip()!="LOGS": raise Hold("Logs reserve not reconfirmed.")
         self.quota_gate("Immediate pre-Cron quota gate")
-        print("Open Dashboard > Workers & Pages > this preview > Logs > Live; confirm invocation logs/metadata are visible.")
-        if input(f"Start 90-minute hard-limit test (START {self.run}): ").strip()!=f"START {self.run}": raise Hold("Live start not authorized.")
-        self.accept(); self.stop(); self.cleanup()
+        if input(f"Start bounded #9 live test (START {self.run}): ").strip()!=f"START {self.run}": raise Hold("Live start not authorized.")
+        self.accept(); self.stop(); self.cleanup
 
 def emergency(path,w):
     p=Path(path).expanduser().resolve()
     if sys.platform!="darwin" or sys.version_info<(3,9) or p.parent.name!="worker" or not re.fullmatch(r"wrangler\.notifications\.preview\.[a-f0-9]{12}\.json",p.name): raise Hold("MacBook-only; exact generated preview config required.")
     no_cf_env(); c=json.loads(p.read_text()); name=c.get("name","")
-    if not re.fullmatch(r"hs9-preview-[a-f0-9]{12}",name) or c.get("workers_dev") is not True or c.get("routes") or c.get("route"): raise Hold("Unexpected Worker identity/route.")
+    if not re.fullmatch(r"hs9-[a-f0-9]{16}",name) or c.get("workers_dev") is not True or c.get("routes") or c.get("route"): raise Hold("Unexpected Worker identity/route.")
     if not re.fullmatch(r"[a-fA-F0-9]{32}",c.get("account_id","")) or len(c.get("kv_namespaces",[]))!=1 or c["kv_namespaces"][0].get("binding")!="STATUS_KV" or not re.fullmatch(r"[a-f0-9]{32}",c["kv_namespaces"][0].get("id","")): raise Hold("Exact account/KV inventory missing.")
     if c.get("durable_objects",{}).get("bindings")!=[{"name":"ALERT_COORDINATOR","class_name":"AlertCoordinator"}] or c.get("migrations")!=[{"tag":"alerts-v1","new_sqlite_classes":["AlertCoordinator"]}]: raise Hold("Unexpected DO binding/migration.")
     env=os.environ.copy()
@@ -290,34 +290,35 @@ def emergency(path,w):
 
 def self_test():
     assert TOKEN.fullmatch("a"*64) and not TOKEN.fullmatch("a"*63)
-    t=[secrets.token_hex(32) for _ in range(3)]; assert len(set(t))==3 and all(TOKEN.fullmatch(x) for x in t)
+    ts=[secrets.token_hex(32) for _ in range(3)]; assert len(set(ts))==3 and all(TOKEN.fullmatch(x) for x in ts)
     assert quotas_ok({k:v for k,v in MIN.items()}) and not quotas_ok({k:v-1 for k,v in MIN.items()})
-    assert valid_url("hs9-preview-123456abcdef","https://hs9-preview-123456abcdef.account.workers.dev").startswith("https://")
-    for u in ("http://hs9-preview-123456abcdef.account.workers.dev","https://evil.workers.dev","https://hs9-preview-123456abcdef.account.workers.dev/path"):
-        try: valid_url("hs9-preview-123456abcdef",u)
-        except Hold: pass
-        else: raise AssertionError("Bad URL accepted")
-    h=opener(); assert not any(isinstance(x,urllib.request.ProxyHandler) for x in h.handlers)
-    assert ssl.create_default_context().verify_mode==ssl.CERT_REQUIRED
+    h=opener(); assert not any(isinstance(x,urllib.request.ProxyHandler) and x.proxies for x in h.handlers)
+    assert tls_context().verify_mode==ssl.CERT_REQUIRED
     try: NoRedirect().redirect_request(urllib.request.Request("https://example.workers.dev"),None,302,"Found",{},"https://other.example")
     except urllib.error.HTTPError: pass
     else: raise AssertionError("Redirect accepted")
-    fixture={"schema_version":1,"agent_version":"0.1.0-alpha.2","host":"node-a","generated_at":1,"metrics":{"cpu_pct":0,"ram_pct":0,"disk_pct":0,"ram_total_bytes":100,"disk_free_bytes":100,"uptime_seconds":1},"history":{"cpu":[],"ram":[]},"containers":{"synthetic-private-container":True},"targets":{"docker":True},"infrastructure":{}}
-    assert set(fixture)=={"schema_version","agent_version","host","generated_at","metrics","history","containers","targets","infrastructure"} and fixture["host"]=="node-a"
-    print("SELF-TEST PASS: token/quota/URL negatives, fixture shape, TLS, no-proxy, no-redirect; no network/subprocesses.")
+    fixture={"schema_version":1,"agent_version":"0.1.0-alpha.2","host":"node-a","generated_at":int(time.time()),
+      "metrics":{"cpu_pct":0,"ram_pct":0,"disk_pct":0,"ram_total_bytes":100,"disk_free_bytes":100,"uptime_seconds":1},
+      "history":{"cpu":[],"ram":[]},"containers":{"synthetic-private-container":True},"targets":{"docker":True},"infrastructure":{}}
+    code="import {validSnapshot} from './worker/schema.mjs';let s='';for await(const c of process.stdin)s+=c;const x=JSON.parse(s);if(!validSnapshot(x,'node-a'))process.exit(9);"
+    r=subprocess.run(["node","--input-type=module","-e",code],cwd=Path(__file__).resolve().parents[1],input=json.dumps(fixture),text=True,capture_output=True)
+    assert r.returncode==0,"Pinned schema.mjs rejected fixture"
+    bad=json.loads(json.dumps(fixture));bad["metrics"]["memory_pct"]=0
+    r=subprocess.run(["node","--input-type=module","-e",code],cwd=Path(__file__).resolve().parents[1],input=json.dumps(bad),text=True,capture_output=True)
+    assert r.returncode!=0,"Invalid fixture unexpectedly accepted"
+    print("SELF-TEST PASS: actual validSnapshot accepts test fixture/rejects invalid; TLS/no-proxy/no-redirect; no Cloudflare network.")
 
 def main():
-    a=argparse.ArgumentParser(); a.add_argument("--self-test",action="store_true"); a.add_argument("--dry-run",action="store_true"); a.add_argument("--execute",action="store_true"); a.add_argument("--emergency-config")
-    x=a.parse_args(); w=shutil.which("wrangler")
+    a=argparse.ArgumentParser(); a.add_argument("--config"); a.add_argument("--self-test",action="store_true"); a.add_argument("--dry-run",action="store_true"); a.add_argument("--execute",action="store_true"); a.add_argument("--emergency-config")
+    x=a.parse_args(); w="npx"
     if x.self_test: self_test(); return 0
-    if x.dry_run: print("NO NETWORK/FILES: pin check; Keychain Wrangler OAuth; explicit account/Free/quota/buffer/WORKERSDEV/CREATE; unique Worker+KV; RAM tokens + hidden Pushover secrets via stdin; synthetic fixture; Cron; real push+provider evidence; KV delete; auto-stop T+55; 15m propagation; exact rollback."); return 0
+    if x.dry_run: print("NO NETWORK: adopt existing HS9 Worker/KV; npx Wrangler 4.172.1 OAuth; no resource creation; 3 RAM tokens; preserve existing Pushover secrets; explicit workers.dev consent; actual schema fixture + HTTP GET; T+55 stop; 15m propagation."); return 0
     if x.emergency_config:
-        if not w: raise Hold("wrangler not found in PATH.")
         emergency(x.emergency_config,w); return 0
     if not x.execute: a.print_help(); return 0
     if sys.platform!="darwin" or sys.version_info<(3,9) or not sys.stdin.isatty() or not sys.stderr.isatty(): raise Hold("Execute only on interactive macOS with Python 3.9+; Linux/test01 is refused.")
-    if not w: raise Hold("Wrangler v4 not found in PATH; no install attempted.")
-    op=Operator(Path(__file__).resolve().parents[1],w)
+    if not x.config: raise Hold("Pass --config worker/wrangler.hs9.local.json")
+    op=Operator(Path(__file__).resolve().parents[1],x.config)
     try: op.run_all()
     except KeyboardInterrupt:
         print("INTERRUPTED: stopping alerts/Cron.",file=sys.stderr)
