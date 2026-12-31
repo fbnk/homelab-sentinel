@@ -27,6 +27,8 @@ sys.path.insert(0, str(NATIVE))
 from common import (
     SafetyError,
     credential_properties,
+    set_diagnostic_context, set_secondary_diagnostic,
+    get_diagnostic_context, write_safe_diagnostic,
     expected_denial_errno,
     git_blob_id,
     parse_stage_manifest,
@@ -614,6 +616,59 @@ class NativeRunnerSourceTests(unittest.TestCase):
                 expected,
             )
             self.assertEqual(len(verified), 19)
+
+class NativeDiagnosticSafetyTests(unittest.TestCase):
+    def test_allowlisted_stage_and_check_are_written_without_exception_content(self):
+        secret = "TOP-SECRET-NONCE-DO-NOT-LEAK"
+        with tempfile.TemporaryDirectory() as directory:
+            set_diagnostic_context("AUTH", "PROBE_PAYLOAD")
+            path = write_safe_diagnostic(
+                "sandbox", RuntimeError(secret), directory=Path(directory)
+            )
+            raw = path.read_text()
+            self.assertIn("stage_id=AUTH\\n", raw)
+            self.assertIn("check_id=PROBE_PAYLOAD\\n", raw)
+            self.assertIn("failure_class=OTHER\\n", raw)
+            self.assertNotIn(secret, raw)
+            self.assertNotIn("RuntimeError(", raw)
+            info = os.lstat(path)
+            self.assertTrue(stat.S_ISREG(info.st_mode))
+            self.assertEqual(stat.S_IMODE(info.st_mode), 0o600)
+            self.assertEqual(info.st_nlink, 1)
+
+    def test_invalid_diagnostic_ids_fail_closed(self):
+        with self.assertRaises(SafetyError):
+            set_diagnostic_context("AUTH", "UNTRUSTED-SECRET-CONTENT")
+        self.assertEqual(get_diagnostic_context()[:2], ("PREPARE", "OTHER"))
+
+    def test_secondary_cleanup_does_not_replace_primary_context(self):
+        set_diagnostic_context("REPORT", "PROBE_PAYLOAD")
+        set_secondary_diagnostic("CLEANUP", "OWNED_STOP")
+        stage, check, secondary = get_diagnostic_context()
+        self.assertEqual((stage, check), ("REPORT", "PROBE_PAYLOAD"))
+        self.assertEqual(secondary, ("CLEANUP", "OWNED_STOP"))
+
+    def test_unapproved_secondary_identifier_is_normalized(self):
+        set_secondary_diagnostic("CLEANUP", "SECRET-EXCEPTION-TEXT")
+        self.assertEqual(get_diagnostic_context()[2], ("CLEANUP", "OTHER"))
+
+    def test_sandbox_runner_has_allowlisted_stage_markers_and_no_raw_exception_output(self):
+        source = (NATIVE / "sandbox_runner.py").read_text()
+        for marker in (
+            'set_diagnostic_context("MANAGER", "EXECSTART_READBACK")',
+            'set_diagnostic_context("AUTH", "PEER_IDENTITY")',
+            'set_diagnostic_context("REPORT", "PROBE_FRAME")',
+            'set_diagnostic_context("REPORT", "PROBE_PAYLOAD")',
+            'set_diagnostic_context("ACK", "ACK_SEND")',
+            'set_diagnostic_context("INACTIVE", "INACTIVE_SUCCESS")',
+            'set_diagnostic_context("CLEANUP", "FIXTURE_CLEANUP")',
+        ):
+            self.assertIn(marker, source)
+        self.assertIn("failure_class=failure_class", source)
+        self.assertNotIn("str(exc)", source)
+        self.assertNotIn("repr(exc)", source)
+        self.assertNotIn("exc.args", source)
+
 
 class TypedSystemdCredentialTests(unittest.TestCase):
     UNIT = "homelab-sentinel-oss.service"
