@@ -709,17 +709,22 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
         tcp.listen(1)
         tcp.settimeout(remaining())
         port = tcp.getsockname()[1]
+        set_diagnostic_context("START", "OVERRIDE_CREATE")
         collector_override, collector_snapshot, collector_argv = install_override(
             unit, "upload", nonce, upload_args + ["--tcp-port", str(port)])
         helper_override, helper_snapshot, helper_argv = install_override(
             helper_unit, "helper-upload", helper_nonce, helper_args)
+        set_diagnostic_context("MANAGER", "DAEMON_RELOAD")
         systemctl("daemon-reload")
+        set_diagnostic_context("MANAGER", "OVERRIDE_READBACK")
         assert_override_only(unit, collector_baseline, collector_override)
         assert_override_only(helper_unit, helper_baseline, helper_override)
         assert_loaded_probe(unit, collector_argv, collector_override)
         assert_loaded_probe(helper_unit, helper_argv, helper_override)
         assert_host_tmp_control(host_tmp_record)
+        set_diagnostic_context("START", "START_REQUEST")
         systemctl("start", "--no-block", unit)
+        set_diagnostic_context("START", "LIVE_INVOCATION")
         upload_pid, upload_invocation, upload_cgroup = wait_live_invocation(unit, timeout=min(75, remaining()))
         upload_server.settimeout(remaining())
         upload_conn, ready, _, _, _ = authenticate_report(
@@ -727,6 +732,7 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
             EXPECTED["upload"] - {"upload_loopback_tcp_positive"},
             upload_pid, upload_invocation)
         sequence.advance("upload-ready")
+        set_diagnostic_context("ACK", "ACK_SEND")
         send_ack(upload_conn, nonce, token.decode("ascii").strip())
         upload_conn.close()
         upload_conn = None
@@ -740,13 +746,16 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
             raise SafetyError("Upload collector invocation changed before helper probe")
 
         assert_credential_host_control(token)
+        set_diagnostic_context("START", "START_REQUEST")
         systemctl("start", "--no-block", helper_unit, timeout=5)
+        set_diagnostic_context("START", "LIVE_INVOCATION")
         helper_pid, helper_invocation, _ = wait_live_invocation(helper_unit, timeout=min(75, remaining()))
         helper_server.settimeout(remaining())
         helper_conn, helper_report, _, _, _ = authenticate_report(
             helper_server, helper_unit, "helper-upload", helper_nonce, "final",
             EXPECTED["helper-upload"], helper_pid, helper_invocation)
         sequence.advance("helper-final")
+        set_diagnostic_context("ACK", "ACK_SEND")
         send_ack(helper_conn, helper_nonce)
         helper_conn.close()
         helper_conn = None
@@ -762,6 +771,7 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
             upload_pid, upload_invocation)
         final_conn = final[0]
         sequence.advance("upload-final")
+        set_diagnostic_context("ACK", "ACK_SEND")
         send_ack(final_conn, nonce)
         final_conn.close()
         wait_inactive_success(unit, upload_pid, upload_invocation, timeout=min(75, remaining()))
@@ -1020,7 +1030,7 @@ def main():
         if guarded:
             try:
                 write_safe_diagnostic("sandbox", exc)
-            except OSError:
+            except BaseException:
                 stage_id, check_id = "CLEANUP", "DIAGNOSTIC_WRITE"
         failure_class = type(exc).__name__
         if failure_class not in {"SafetyError", "TimeoutExpired", "CalledProcessError",
