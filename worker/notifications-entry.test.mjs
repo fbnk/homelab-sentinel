@@ -283,7 +283,7 @@ test("notification entrypoint: probe rejects absent and malformed persisted stat
     f.restart();
     await f.run(503,"/probe");
     assert.equal(f.logs.filter(x=>x==="sentinel-alert coordinator probe_state_invalid").length,1,label);
-    assert.ok(f.logs.includes("sentinel-alert coordinator failed_at_state_read"),label);
+    assert.ok(f.logs.includes("sentinel-alert coordinator failed_at_probe_state_invalid"),label);
     assert.equal(f.writes.length,writeCount,label);
     assert.equal(f.sent.length,sentCount,label);
     assert.equal(JSON.stringify(f.saved()),persistedBefore,label);
