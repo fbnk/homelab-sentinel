@@ -12,6 +12,8 @@ export class AlertCoordinator extends DurableObject {
     this.storage=ctx.storage;
     this.env=env;
     this.busy=false;
+    // Opt-in evidence that this named Durable Object was reconstructed.
+    diagnostic(env,"coordinator","constructed");
   }
   async fetch(request) {
     const path=new URL(request.url).pathname;
@@ -39,8 +41,21 @@ export class AlertCoordinator extends DurableObject {
         mark("credentials_check");
         pushoverSettings(this.env);
         mark("state_read");
-        // Read-only: never advances an incident or sends a push.
-        await this.storage.get("alert-state-v1");
+        // Read-only: expose only whether a persisted incident is active.
+        const saved=await this.storage.get("alert-state-v1");
+        if (saved===undefined) {
+          mark("probe_state_inactive");
+        } else {
+          const rows=saved && typeof saved==="object" && !Array.isArray(saved) ? saved.rows : null;
+          if (saved.version!==1 || !rows || typeof rows!=="object" || Array.isArray(rows) ||
+              !Object.values(rows).every(row=>row && typeof row==="object" &&
+                !Array.isArray(row) && typeof row.active==="boolean")) {
+            mark("probe_state_invalid");
+            throw Error("Invalid alert state");
+          }
+          mark(Object.values(rows).some(row=>row.active) ?
+            "probe_state_active" : "probe_state_inactive");
+        }
         mark("probe_ok");
         return new Response(null,{status:204});
       }
