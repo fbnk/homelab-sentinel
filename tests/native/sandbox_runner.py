@@ -29,7 +29,7 @@ from common import (
     configure_synthetic_upload, host_guard, load_installer, remove_generated_tree,
     remove_retained_config, retained_snapshot, systemctl, show, uninstall_managed,
     UploadHelperSequence, tcp_nonce_gate, validate_peer_payload, attempt_owned_stops,
-    verify_staged_sources, write_safe_diagnostic,
+    verify_staged_sources, write_safe_diagnostic, credential_properties,
 )
 
 PROBE_DIR = Path("/opt/sentinel-alpha3-native-probe")
@@ -230,7 +230,9 @@ else:
 '''
 
 def unit_properties(unit):
-    return {key: show(unit, key) for key in PROPERTY_KEYS}
+    values = {key: show(unit, key) for key in PROPERTY_KEYS if key != "LoadCredential"}
+    values.update(credential_properties(unit))
+    return values
 
 
 def security_properties(values):
@@ -934,6 +936,11 @@ def main():
         installer.check_stopped_units(installer.verified_inventory(safe_read_regular(APP / installer.MANIFEST_NAME, max_bytes=1024 * 1024)))
         baselines[collector] = unit_properties(collector)
         baselines[helper] = unit_properties(helper)
+        if (baselines[collector]["LoadCredential"] != (
+                ("write_token", str(ETC / "write-token")),
+            )
+                or baselines[helper]["LoadCredential"]):
+            raise SafetyError("Upload credential mapping differs from the exact synthetic policy")
         upload_records = start_upload_and_probe(
             collector, helper, canary, host_tmp_record, host_inode, token,
             baselines[collector], baselines[helper])
