@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import hashlib
+import json
 import os
 from pathlib import Path
 import platform
@@ -71,6 +72,112 @@ def show(unit: str, prop: str) -> str:
     if result.returncode in (1, 4) and value == "not-found":
         return value
     raise SafetyError("systemd manager query failed")
+
+
+_CREDENTIAL_PROPERTIES = (
+    ("LoadCredential", "a(ss)"),
+    ("LoadCredentialEncrypted", "a(ss)"),
+    ("ImportCredential", "as"),
+    ("SetCredential", "a(say)"),
+    ("SetCredentialEncrypted", "a(say)"),
+)
+
+
+def _unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate JSON key")
+        result[key] = value
+    return result
+
+
+def _credential_property(unit: str, interface: str, prop: str):
+    if unit not in (UNIT_NAMES[0], UNIT_NAMES[2]):
+        raise SafetyError("Credential query rejected an unapproved unit")
+    escaped = unit.replace("-", "_2d").replace(".", "_2e")
+    object_path = "/org/freedesktop/systemd1/unit/" + escaped
+    args = [
+        "/usr/bin/busctl", "--system", "--no-pager", "--json=short",
+        "--timeout=5s", "get-property", "org.freedesktop.systemd1",
+        object_path, interface, prop,
+    ]
+    try:
+        result = subprocess.run(
+            args, cwd="/", env=ENV, stdin=subprocess.DEVNULL,
+            capture_output=True, text=True, timeout=5, check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        raise SafetyError("Typed systemd credential query failed") from None
+    if result.returncode != 0:
+        raise SafetyError("Typed systemd credential query failed")
+    try:
+        if len(result.stdout.encode("utf-8")) > 16384:
+            raise ValueError("oversized JSON")
+        value = json.loads(result.stdout, object_pairs_hook=_unique_json_object)
+    except (UnicodeError, ValueError, TypeError):
+        raise SafetyError("Typed systemd credential response is malformed") from None
+    if type(value) is not dict or set(value) != {"type", "data"}:
+        raise SafetyError("Typed systemd credential envelope is invalid")
+    return value["type"], value["data"]
+
+
+def credential_properties(unit: str) -> dict[str, tuple]:
+    """Read credential properties through typed D-Bus; never expose values in diagnostics."""
+    if unit not in (UNIT_NAMES[0], UNIT_NAMES[2]):
+        raise SafetyError("Credential query rejected an unapproved unit")
+
+    identity_type, identity_data = _credential_property(
+        unit, "org.freedesktop.systemd1.Unit", "Id"
+    )
+    if identity_type != "s" or identity_data != unit:
+        raise SafetyError("Typed systemd unit identity mismatch")
+
+    result = {}
+    for prop, expected_type in _CREDENTIAL_PROPERTIES:
+        actual_type, data = _credential_property(
+            unit, "org.freedesktop.systemd1.Service", prop
+        )
+        if actual_type != expected_type or type(data) is not list:
+            raise SafetyError("Typed systemd credential signature mismatch")
+
+        if expected_type == "a(ss)":
+            pairs = []
+            names = set()
+            for pair in data:
+                if (type(pair) is not list or len(pair) != 2
+                        or type(pair[0]) is not str or not pair[0]
+                        or type(pair[1]) is not str or not pair[1]
+                        or "\x00" in pair[0] or "\x00" in pair[1]
+                        or pair[0] in names):
+                    raise SafetyError("Typed systemd credential pair is invalid")
+                names.add(pair[0])
+                pairs.append((pair[0], pair[1]))
+            normalized = tuple(pairs)
+        elif expected_type == "as":
+            if any(type(item) is not str or "\x00" in item for item in data):
+                raise SafetyError("Typed systemd credential list is invalid")
+            normalized = tuple(data)
+        else:
+            pairs = []
+            names = set()
+            for pair in data:
+                if (type(pair) is not list or len(pair) != 2
+                        or type(pair[0]) is not str or not pair[0]
+                        or "\x00" in pair[0] or pair[0] in names
+                        or type(pair[1]) is not list
+                        or any(type(byte) is not int or byte < 0 or byte > 255
+                               for byte in pair[1])):
+                    raise SafetyError("Typed systemd credential byte array is invalid")
+                names.add(pair[0])
+                pairs.append((pair[0], tuple(pair[1])))
+            normalized = tuple(pairs)
+
+        if prop != "LoadCredential" and normalized:
+            raise SafetyError("Unexpected alternate systemd credential mechanism")
+        result[prop] = normalized
+
+    return result
 
 
 def host_guard(confirmed: bool):
