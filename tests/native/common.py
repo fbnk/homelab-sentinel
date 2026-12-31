@@ -41,6 +41,63 @@ class InjectedFailure(RuntimeError):
         self.marker = marker
 
 
+DIAGNOSTIC_STAGES = frozenset({
+    "BOOTSTRAP", "PREPARE", "INSTALL", "LOCAL", "UPLOAD", "CLEANUP",
+    "PARSER", "MANAGER", "START", "AUTH", "REPORT", "ACK",
+    "INACTIVE", "PROBE", "TYPED_DBUS",
+})
+DIAGNOSTIC_CHECKS = frozenset({
+    "BOOTSTRAP_ATTESTATION", "STAGED_SOURCE_VERIFY", "INSTALLER_LOAD",
+    "INITIAL_STATE", "NETWORK_CONTROL", "PROBE_CREATE", "CANARY_CREATE",
+    "HOST_TMP_CREATE", "INSTALL_PREFLIGHT", "INSTALL_PLAN", "INSTALL_WRITE",
+    "UNIT_MANAGER_READBACK", "UNIT_POLICY", "CONFIG_WRITE", "LOCAL_SOURCE_ABSENT",
+    "OVERRIDE_CREATE", "DAEMON_RELOAD", "OVERRIDE_READBACK", "EXECSTART_READBACK",
+    "START_REQUEST", "LIVE_INVOCATION", "PEER_IDENTITY", "PROBE_FRAME",
+    "PROBE_PAYLOAD", "REPORT_AUTHENTICATED", "ACK_SEND", "ACK_RECEIVE",
+    "INACTIVE_SUCCESS", "OWNED_STOP", "RESULT_SOCKET_CLEANUP",
+    "OVERRIDE_CLEANUP", "MANAGED_CLEANUP", "FIXTURE_CLEANUP",
+    "STAGE_CLEANUP", "FINAL_STATE",
+    "DBUS_UNIT_ID", "DBUS_LOADCREDENTIAL", "DBUS_LOADCREDENTIALENCRYPTED",
+    "DBUS_IMPORTCREDENTIAL", "DBUS_SETCREDENTIAL",
+    "DBUS_SETCREDENTIALENCRYPTED", "DBUS_RESPONSE_ENVELOPE",
+    "DBUS_RESPONSE_SIGNATURE", "DBUS_RESPONSE_SHAPE",
+    "PROBE_CHECK_LOCAL", "PROBE_CHECK_HELPER", "PROBE_CHECK_UPLOAD",
+    "PROBE_CHECK_HELPER_UPLOAD", "DIAGNOSTIC_WRITE", "OTHER",
+})
+_DIAGNOSTIC_STAGE = "PREPARE"
+_DIAGNOSTIC_CHECK = "OTHER"
+_DIAGNOSTIC_SECONDARY = None
+
+
+def set_diagnostic_context(stage: str, check: str):
+    global _DIAGNOSTIC_STAGE, _DIAGNOSTIC_CHECK
+    if stage not in DIAGNOSTIC_STAGES or check not in DIAGNOSTIC_CHECKS:
+        _DIAGNOSTIC_STAGE, _DIAGNOSTIC_CHECK = "PREPARE", "OTHER"
+        raise SafetyError("Diagnostic context rejected an unapproved identifier")
+    _DIAGNOSTIC_STAGE, _DIAGNOSTIC_CHECK = stage, check
+
+
+def get_diagnostic_context():
+    return _DIAGNOSTIC_STAGE, _DIAGNOSTIC_CHECK, _DIAGNOSTIC_SECONDARY
+
+
+def set_secondary_diagnostic(stage: str, check: str):
+    global _DIAGNOSTIC_SECONDARY
+    if stage not in DIAGNOSTIC_STAGES or check not in DIAGNOSTIC_CHECKS:
+        _DIAGNOSTIC_SECONDARY = ("CLEANUP", "OTHER")
+    else:
+        _DIAGNOSTIC_SECONDARY = (stage, check)
+
+
+def _safe_failure_class(exc: BaseException) -> str:
+    name = type(exc).__name__
+    return name if name in {
+        "SafetyError", "TimeoutExpired", "CalledProcessError", "OSError",
+        "PermissionError", "FileNotFoundError", "ValueError", "TypeError",
+        "JSONDecodeError", "AssertionError",
+    } else "OTHER"
+
+
 
 def attempt_owned_stops(targets, stopper):
     """Attempt every runner-owned stop independently; report safe failure classes."""
@@ -135,6 +192,14 @@ def credential_properties(unit: str) -> dict[str, tuple]:
 
     result = {}
     for prop, expected_type in _CREDENTIAL_PROPERTIES:
+        property_check = {
+            "LoadCredential": "DBUS_LOADCREDENTIAL",
+            "LoadCredentialEncrypted": "DBUS_LOADCREDENTIALENCRYPTED",
+            "ImportCredential": "DBUS_IMPORTCREDENTIAL",
+            "SetCredential": "DBUS_SETCREDENTIAL",
+            "SetCredentialEncrypted": "DBUS_SETCREDENTIALENCRYPTED",
+        }[prop]
+        set_diagnostic_context("TYPED_DBUS", property_check)
         actual_type, data = _credential_property(
             unit, "org.freedesktop.systemd1.Service", prop
         )
@@ -293,19 +358,34 @@ def validate_stage_inventory(expected_files, actual_files, expected_dirs, actual
     return True
 
 
-def write_safe_diagnostic(phase: str, exc: BaseException):
-    path = Path("/run/lock") / f"homelab-sentinel-native-acceptance.{os.getpid()}.diagnostic"
-    payload = (
-        "result=HOLD\n"
-        f"phase={phase}\n"
-        f"failure_class={type(exc).__name__}\n"
-        "host=test01\n"
-    ).encode("ascii")
+def write_safe_diagnostic(phase: str, exc: BaseException, *, directory: Path | None = None):
+    stage, check, secondary = get_diagnostic_context()
+    root = Path("/run/lock") if directory is None else directory
+    path = root / f"homelab-sentinel-native-acceptance.{os.getpid()}.diagnostic"
+    lines = [
+        "result=HOLD",
+        f"phase={phase if phase in ('rollback', 'sandbox') else 'native'}",
+        f"stage_id={stage}",
+        f"check_id={check}",
+        f"failure_class={_safe_failure_class(exc)}",
+        "host=test01",
+    ]
+    if secondary is not None:
+        lines.extend((f"secondary_stage_id={secondary[0]}",
+                      f"secondary_check_id={secondary[1]}"))
+    payload = ("\n".join(lines) + "\n").encode("ascii")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0), 0o600)
-    with os.fdopen(fd, "wb") as stream:
-        stream.write(payload)
-        stream.flush()
-        os.fsync(stream.fileno())
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid != 0 or info.st_gid != 0
+                or info.st_nlink != 1 or stat.S_IMODE(info.st_mode) != 0o600):
+            raise SafetyError("Diagnostic artifact identity mismatch")
+        with os.fdopen(fd, "wb", closefd=False) as stream:
+            stream.write(payload)
+            stream.flush()
+            os.fsync(stream.fileno())
+    finally:
+        os.close(fd)
     return path
 
 
