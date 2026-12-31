@@ -358,6 +358,10 @@ def self_test():
         active=json.loads(json.dumps(base)); active["workers_dev"]=dev; active["vars"]["ALERTS_ENABLED"]="true"; active["triggers"]={"crons":["* * * * *"]}
         active["observability"]={"logs":{"enabled":True,"head_sampling_rate":1,"invocation_logs":True,"persist":True}}
         assert valid_run_config(active,base)
+        invalid=json.loads(json.dumps(active)); invalid["observability"]["logs"]["persist"]=False
+        assert not valid_run_config(invalid,base),"Unexpected run observability field/value accepted"
+        invalid=json.loads(json.dumps(active)); invalid["extra_binding"]=True
+        assert not valid_run_config(invalid,base),"Unexpected run config field accepted"
         stopped=stop_config(active); assert stopped["workers_dev"] is False and stopped["vars"]["ALERTS_ENABLED"]=="false" and stopped["triggers"]=={"crons":[]} and stopped["observability"]==active["observability"]
     class StopProbe:
         def __init__(self): self.stop_requested=threading.Event(); self.stop_done=threading.Event(); self.stop_error=None; self.lock=threading.Lock(); self.stopped=None
