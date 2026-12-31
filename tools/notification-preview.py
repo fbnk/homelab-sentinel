@@ -328,7 +328,7 @@ def emergency(path,w):
     exact=[x for x in rows if x.get("id")==base["kv_namespaces"][0]["id"] and x.get("title")==base["name"]+"-kv"]
     if len(exact)!=1: raise Hold("Exact adopted KV inventory not confirmed; use Dashboard Not-Aus.")
     stopped=stop_config(c)
-    p.write_text(json.dumps(stopped,indent=2)+"\\n"); os.chmod(p,0o600)
+    p.write_text(json.dumps(stopped,indent=2)+"\n"); os.chmod(p,0o600)
     run(["deploy","--config",str(p)])
     print("Emergency stop deployed: ALERTS_ENABLED=false, Cron empty, workers_dev=false. Verify in Dashboard. No resources deleted.")
 
