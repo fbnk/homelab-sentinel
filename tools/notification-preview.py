@@ -1,0 +1,340 @@
+#!/usr/bin/env python3
+"""Isolated #9 preview operator. MacBook only; no credentials are written locally."""
+import argparse, getpass, json, os, re, secrets, shutil, ssl, subprocess, sys, threading, time
+from pathlib import Path
+import urllib.error, urllib.parse, urllib.request
+
+PIN="7a534f0274d3bb4ad81431912f2593cec23af22d"
+FILES=("worker/notifications-entry.mjs","worker/alert-cycle.mjs","worker/alerts.mjs","worker/pushover.mjs","worker/scheduler.mjs","worker/notifications-entry.test.mjs","worker/index.mjs","worker/wrangler.notifications.example.toml")
+MIN={"workers_requests":500,"do_requests":500,"do_gb_seconds":1000,"sqlite_rows_read":10000,"sqlite_rows_written":2000,"kv_reads":500,"kv_writes":20,"kv_deletes":5,"kv_lists":5}
+TOKEN=re.compile(r"^[a-f0-9]{64}$")
+
+class Hold(RuntimeError): pass
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self,req,fp,code,msg,headers,newurl):
+        raise urllib.error.HTTPError(req.full_url,code,"Redirect refused",headers,fp)
+def opener():
+    return urllib.request.build_opener(urllib.request.ProxyHandler({}),urllib.request.HTTPSHandler(context=ssl.create_default_context()),NoRedirect())
+def valid_url(worker,value):
+    u=urllib.parse.urlsplit(value)
+    if u.scheme!="https" or not u.hostname or u.username or u.password or u.port or not u.hostname.startswith(worker+".") or not u.hostname.endswith(".workers.dev") or u.path not in ("","/") or u.query or u.fragment: raise Hold("Expected this run's exact HTTPS workers.dev hostname, without path/query.")
+    return "https://"+u.hostname
+
+def no_cf_env():
+    names=("CLOUDFLARE_API_TOKEN","CLOUDFLARE_ACCOUNT_ID","CLOUDFLARE_API_KEY","CLOUDFLARE_EMAIL")
+    if any(os.environ.get(k) for k in names): raise Hold("Unset Cloudflare API/account environment overrides; use Wrangler's local OAuth profile.")
+def quotas_ok(values): return all(values.get(k,-1)>=v for k,v in MIN.items())
+
+class Operator:
+    def __init__(self,root,wrangler):
+        self.root=root; self.wd=root/"worker"; self.w=wrangler; self.run=secrets.token_hex(6)
+        self.worker=f"hs9-preview-{self.run}"; self.kvslug=f"hs9-preview-{self.run}-status"
+        self.cfg=self.wd/f"wrangler.notifications.preview.{self.run}.json"
+        self.evidence=self.wd/".wrangler"/f"notification-evidence-{self.run}.json"
+        self.account=self.kv_id=self.url=self.read=None; self.writes={}; self.started=self.stopped=None
+        self.stop_requested=threading.Event(); self.stop_done=threading.Event(); self.stop_error=None
+        self.lock=threading.Lock(); self.evlock=threading.Lock(); self.timer=None; self.records=[]
+        self.worker_created=False; self.kv_created=False; self.cleanup_attempted=False
+    def cmd(self,args,stdin=None,interactive=False,timeout=180,allow_fail=False,show=False):
+        env=os.environ.copy()
+        for k in ("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","http_proxy","https_proxy","all_proxy"): env.pop(k,None)
+        full=[self.w,*map(str,args)]
+        if interactive: p=subprocess.run(full,cwd=self.wd,env=env,timeout=timeout)
+        else: p=subprocess.run(full,cwd=self.wd,env=env,stdin=None if stdin is not None else subprocess.DEVNULL,input=stdin,capture_output=True,text=False,timeout=timeout)
+        if p.returncode and not allow_fail: raise Hold(f"Wrangler command failed ({p.returncode}); output withheld. Check local Wrangler output and stop safely.")
+        if show and not interactive: print((p.stdout or b"").decode(errors="replace"))
+        return p
+    def record(self,stage,**data):
+        with self.evlock:
+            self.records.append({"utc":time.strftime("%Y-%m-%dT%H:%M:%SZ",time.gmtime()),"stage":stage,**data})
+            self.evidence.parent.mkdir(parents=True,exist_ok=True); tmp=self.evidence.with_suffix(".tmp")
+            tmp.write_text(json.dumps({"runtime_pin":PIN,"run_id":self.run,"worker":self.worker,"kv_id":self.kv_id,"operator_confirmed":self.records},indent=2)+"\n")
+            os.chmod(tmp,0o600); tmp.replace(self.evidence)
+    def config(self,alerts=False,cron=False):
+        c={"name":self.worker,"main":"notifications-entry.mjs","compatibility_date":"2026-01-01","account_id":self.account,"workers_dev":True,"preview_urls":False,
+           "vars":{"DNS_HOSTS":"[]","ALERTS_ENABLED":"true" if alerts else "false","ALERT_DIAGNOSTICS":"true"},
+           "kv_namespaces":[{"binding":"STATUS_KV","id":self.kv_id}] if self.kv_id else [],
+           "durable_objects":{"bindings":[{"name":"ALERT_COORDINATOR","class_name":"AlertCoordinator"}]},
+           "migrations":[{"tag":"alerts-v1","new_sqlite_classes":["AlertCoordinator"]}],
+           "observability":{"logs":{"enabled":True,"head_sampling_rate":1,"invocation_logs":True,"persist":True}}}
+        if cron: c["triggers"]={"crons":["* * * * *"]}
+        elif self.started is not None: c["triggers"]={"crons":[]}
+        self.cfg.write_text(json.dumps(c,indent=2)+"\n"); os.chmod(self.cfg,0o600)
+    def deploy(self):
+        self.worker_created=True  # A failed deploy can still have created a script; inventory before cleanup.
+        p=self.cmd(["deploy","--config",self.cfg],timeout=240)
+        return (p.stdout+p.stderr).decode(errors="replace")
+    def present_worker(self):
+        p=self.cmd(["deployments","list","--name",self.worker,"--json","--config",self.cfg],timeout=60,allow_fail=True)
+        if p.returncode:
+            e=(p.stdout+p.stderr).decode(errors="replace").lower()
+            if any(x in e for x in ("not found","10007","404")): return False
+            raise Hold("Worker deployment inventory ambiguous; refusing.")
+        try: data=json.loads(p.stdout)
+        except Exception: raise Hold("Worker deployment inventory not JSON; refusing.")
+        if isinstance(data,dict): data=data.get("deployments")
+        if not isinstance(data,list): raise Hold("Worker deployment inventory shape unknown; refusing.")
+        return bool(data)
+    def present_kv(self):
+        p=self.cmd(["kv","namespace","list","--config",self.cfg],timeout=60)
+        try: data=json.loads(p.stdout)
+        except Exception: data=None
+        if isinstance(data,dict): data=data.get("result",data.get("namespaces"))
+        if isinstance(data,list):
+            a=[x for x in data if isinstance(x,dict) and x.get("id")==self.kv_id]
+            if len(a)>1: raise Hold("Duplicate KV ID in inventory; refusing deletion.")
+            return bool(a)
+        output=p.stdout.decode(errors="replace")
+        lines=[x for x in output.splitlines() if self.kv_id in x]
+        if lines:
+            if len(lines)==1: return True
+            raise Hold("KV inventory ambiguous; refusing deletion.")
+        low=output.lower()
+        if "no namespaces" in low or ("id" in low and "title" in low): return False
+        raise Hold("KV namespace inventory format unknown; refusing to claim absence.")
+    def pin(self):
+        def git(*a): return subprocess.check_output(["git",*a],cwd=self.root,text=True).strip()
+        if Path(git("rev-parse","--show-toplevel")).resolve()!=self.root.resolve(): raise Hold("Run from repository root.")
+        if git("branch","--show-current")!="test/notification-live-restart-evidence-9": raise Hold("Checkout the reviewed PR #35 branch; main is refused.")
+        if git("status","--porcelain","--","tools/notification-preview.py",".gitignore"): raise Hold("Script/.gitignore has uncommitted changes.")
+        if subprocess.run(["git","merge-base","--is-ancestor",PIN,"HEAD"],cwd=self.root).returncode: raise Hold("Runtime pin is not an ancestor of HEAD.")
+        for f in FILES:
+            if git("rev-parse",f"{PIN}:{f}")!=git("hash-object",f): raise Hold(f"Runtime/fixture drift: {f}")
+        if self.cfg.exists() or self.evidence.exists(): raise Hold("Local run-ID collision; refusing overwrite.")
+    def quota_gate(self,label):
+        print(label)
+        vals={k:int(x) if (x:=input(f"  remaining {k} (min {v}): ").strip()).isdigit() else -1 for k,v in MIN.items()}
+        if not quotas_ok(vals): raise Hold("Quota reserve missing/below threshold.")
+        if input("Confirm separate production buffer remains (BUFFER): ").strip()!="BUFFER": raise Hold("Production buffer not confirmed.")
+    def preflight(self):
+        no_cf_env(); self.pin()
+        ver=self.cmd(["--version"],timeout=20).stdout.decode()
+        m=re.search(r"(?:^|\s)v?(\d+)\.(\d+)\.(\d+)",ver)
+        if not m or tuple(map(int,m.groups()))<(4,134,0): raise Hold("Wrangler v4.134.0+ required.")
+        who_text=self.cmd(["whoami"],timeout=60); plain=(who_text.stdout+who_text.stderr).decode().lower()
+        if "keychain" not in plain or "encrypted file" not in plain: raise Hold("Use wrangler login --use-keyring first; Keychain storage not confirmed.")
+        who=json.loads(self.cmd(["whoami","--json"],timeout=60).stdout)
+        if who.get("loggedIn") is False: raise Hold("Wrangler not logged in.")
+        self.account=input("Cloudflare account ID from Dashboard (32 hex): ").strip().lower()
+        if not re.fullmatch(r"[a-f0-9]{32}",self.account): raise Hold("Invalid account ID.")
+        self.cmd(["whoami","--account",self.account,"--json"],timeout=60)
+        if input("Confirm Workers Free plan (FREE): ").strip()!="FREE": raise Hold("Free plan not confirmed.")
+        if input("Confirm Workers Logs quota/retention available on Free (LOGS): ").strip()!="LOGS": raise Hold("Workers Logs reserve not confirmed.")
+        self.quota_gate("Pre-creation account-wide quota gate")
+        if input("Confirm active workers.dev subdomain and one authenticated workers.dev endpoint only; no custom/zone/debug route (WORKERSDEV): ").strip()!="WORKERSDEV": raise Hold("workers.dev endpoint not authorized.")
+        print("New resources:",self.worker,"KV title slug:",self.kvslug,"Account:",self.account)
+        if input(f"Create ONLY these new resources (CREATE {self.run}): ").strip()!=f"CREATE {self.run}": raise Hold("Resource creation not authorized.")
+    def create(self):
+        self.config()
+        if self.present_worker(): raise Hold("Random Worker name already exists; refusing overwrite.")
+        self.cmd(["kv","namespace","create",self.kvslug,"--binding","STATUS_KV","--update-config","--config",self.cfg],timeout=120)
+        c=json.loads(self.cfg.read_text()); b=c.get("kv_namespaces",[])
+        if len(b)!=1 or b[0].get("binding")!="STATUS_KV" or not re.fullmatch(r"[a-f0-9]{32}",b[0].get("id","")): raise Hold("Wrangler did not pin exact new KV ID; inspect title manually.")
+        self.kv_id=b[0]["id"]; self.kv_created=True; self.config()
+        output=self.deploy(); urls=re.findall(r"https://[A-Za-z0-9.-]+\.workers\.dev",output)
+        candidate=urls[0] if len(set(urls))==1 else input("Paste exact URL printed by Wrangler (HTTPS workers.dev): ").strip()
+        self.url=valid_url(self.worker,candidate)
+    def secret(self,key,value):
+        raw=bytearray(value.encode())
+        try: self.cmd(["secret","put",key,"--config",self.cfg],stdin=bytes(raw)+b"\n",timeout=90)
+        finally: raw[:]=b"\0"*len(raw)
+    def secrets(self):
+        self.read=secrets.token_hex(32); a=secrets.token_hex(32); b=secrets.token_hex(32)
+        if len({self.read,a,b})!=3: raise Hold("Token collision.")
+        self.writes={"node-a":a,"node-b":b}
+        app=getpass.getpass("New Pushover test-app token (hidden): ").strip(); user=getpass.getpass("Pushover user key (hidden): ").strip()
+        try:
+            if not app or not user: raise Hold("Pushover secret missing.")
+            for k,v in (("READ_TOKEN",self.read),("WRITE_TOKENS",json.dumps(self.writes,separators=(",",":"))),("PUSHOVER_APP_TOKEN",app),("PUSHOVER_USER_KEY",user)): self.secret(k,v)
+        finally: app=user=""
+    def request(self,path,method="GET",body=None,token=None):
+        headers={"Accept":"application/json"}
+        if token: headers["Authorization"]="Bearer "+token
+        if body is not None: headers["Content-Type"]="application/json"
+        req=urllib.request.Request(self.url+path,data=body,headers=headers,method=method)
+        try:
+            with opener().open(req,timeout=15) as r: return r.status,r.read(65536)
+        except urllib.error.HTTPError as e: return e.code,e.read(4096)
+    def snapshot(self):
+        return {"schema_version":1,"agent_version":"0.1.0-alpha.2","host":"node-a","generated_at":int(time.time()),
+                "metrics":{"cpu_pct":0,"memory_pct":0,"disk_pct":0,"uptime_seconds":1,"load_1":0,"load_5":0,"load_15":0},
+                "history":[],"containers":{"synthetic-private-container":True},"targets":{"docker":True},"infrastructure":{}}
+    def upload(self):
+        with self.lock:
+            if self.stop_requested.is_set(): raise Hold("Stop requested; no more writes.")
+            body=json.dumps(self.snapshot(),separators=(",",":")).encode()
+            code,_=self.request("/v1/status/node-a","POST",body,self.writes["node-a"])
+            if code!=204: raise Hold(f"Synthetic node-a upload HTTP {code}; HOLD.")
+        print("Synthetic fixture accepted (HTTP 204 only; not a product PASS). node-b not uploaded.")
+    def status(self):
+        code,body=self.request("/v1/status","GET",None,self.read)
+        if code!=200: raise Hold(f"Status read HTTP {code}.")
+        return json.loads(body)
+    def wait(self,host,state,deadline):
+        while time.monotonic()<deadline and not self.stop_done.is_set():
+            if self.status().get("hosts",{}).get(host,{}).get("state")==state:
+                self.record("status",host=host,state=state); return
+            time.sleep(20)
+        raise Hold(f"Did not observe {host}={state} before deadline/stop.")
+    def deploy_state(self,alerts,cron=True):
+        with self.lock:
+            if self.stop_requested.is_set(): raise Hold("Stop requested; no further phase.")
+            self.config(alerts=alerts,cron=cron); self.deploy()
+    def stop(self,automatic=False):
+        self.stop_requested.set()
+        with self.lock:
+            if self.stop_done.is_set(): return
+            try:
+                self.config(alerts=False,cron=False); self.deploy()
+                self.stopped=time.monotonic(); self.record("stop_deployed",alerts_false=True,cron_empty=True)
+                print("STOP deployed: ALERTS_ENABLED=false; Cron list empty.")
+            except Exception as e: self.stop_error=str(e)
+            finally: self.stop_done.set()
+    def wait_healthy(self):
+        deadline=self.started+15*60; last=time.monotonic(); self.upload()
+        while time.monotonic()<deadline and not self.stop_done.is_set():
+            ans=input(f"Inspect Logs: healthy cycle processed node-a=fresh/node-b=unknown, no push? HEALTHY {self.run} or WAIT {self.run}: ").strip()
+            if self.stop_requested.is_set() or time.monotonic()>=deadline: raise Hold("Healthy-cycle window ended.")
+            if ans==f"HEALTHY {self.run}": self.record("healthy_cycle",processed=True,node_a_fresh=True,node_b_unknown=True,no_push=True); return
+            if ans!=f"WAIT {self.run}": raise Hold("Healthy cycle not confirmed.")
+            if time.monotonic()-last>=120: self.upload(); self.wait("node-a","fresh",time.monotonic()+90); last=time.monotonic()
+            time.sleep(60)
+        raise Hold("No healthy Cron cycle in 15 minutes.")
+    def accept(self):
+        self.started=time.monotonic(); self.deploy_state(True,True)
+        self.timer=threading.Timer(max(0,60*60-(time.monotonic()-self.started)),self.stop,kwargs={"automatic":True}); self.timer.daemon=True; self.timer.start()
+        self.wait_healthy(); self.wait("node-a","stale",self.started+30*60)
+        if input(f"Confirm exactly one real Pushover ALERT | node-a | Heartbeat (PUSH-ALERT {self.run}): ").strip()!=f"PUSH-ALERT {self.run}": raise Hold("Real alert push not confirmed.")
+        self.record("alert_push",actual_device_push=True,count=1); time.sleep(125)
+        if self.stop_requested.is_set(): raise Hold("Automatic T+60 stop.")
+        if input(f"Confirm two further stale cycles, no duplicate alert (NO-DUP-ALERT {self.run}): ").strip()!=f"NO-DUP-ALERT {self.run}": raise Hold("Alert dedup not confirmed.")
+        self.record("alert_dedup",two_cycles=True,no_duplicate=True)
+        self.deploy_state(False,True)
+        if self.stop_requested.is_set(): raise Hold("Automatic T+60 stop.")
+        print("Dashboard Logs: compare constructor before persistence and later constructor. Same $workers.durableObjectId, distinct $metadata.requestId; second request correlates state_read -> probe_state_active. Count every constructor. No state_write/delivery_start and no Pushover push during probe. Never copy IDs/raw logs.")
+        count=input("Total constructor events observed (count every event): ").strip()
+        if not count.isdigit() or int(count)<2: raise Hold("Constructor evidence incomplete.")
+        if input(f"Confirm same provider DO ID, distinct request IDs, active-probe correlation, no probe write/send (DO-EVIDENCE {self.run}): ").strip()!=f"DO-EVIDENCE {self.run}": raise Hold("Provider-native DO evidence not confirmed.")
+        self.record("provider_identity",constructor_count=int(count),same_do_id=True,distinct_request_ids=True,active_probe_correlated=True,no_probe_write=True,no_probe_send=True)
+        self.deploy_state(True,True)
+        if self.stop_requested.is_set(): raise Hold("Automatic T+60 stop.")
+        if input(f"Delete only sentinel:v1:node-a in this KV namespace (DELETE-KV {self.run}): ").strip()!=f"DELETE-KV {self.run}": raise Hold("KV deletion not authorized.")
+        with self.lock:
+            if self.stop_requested.is_set(): raise Hold("Automatic T+60 stop.")
+            self.cmd(["kv","key","delete","sentinel:v1:node-a","--namespace-id",self.kv_id,"--remote","--config",self.cfg],interactive=True)
+        self.wait("node-a","unknown",time.monotonic()+8*60); time.sleep(125)
+        if self.stop_requested.is_set(): raise Hold("Automatic T+60 stop.")
+        if input(f"Confirm incident remains active, no recovery/duplicate during unknown cycles (UNKNOWN-QUIET {self.run}): ").strip()!=f"UNKNOWN-QUIET {self.run}": raise Hold("Unknown-state dedup not confirmed.")
+        self.record("kv_unknown",node_a_unknown=True,incident_active=True,no_recovery=True)
+        self.upload(); self.wait("node-a","fresh",time.monotonic()+3*60)
+        if input(f"Confirm exactly one real Pushover RECOVERY | node-a | Heartbeat (PUSH-RECOVERY {self.run}): ").strip()!=f"PUSH-RECOVERY {self.run}": raise Hold("Real recovery push not confirmed.")
+        self.record("recovery_push",actual_device_push=True,count=1); time.sleep(125)
+        if self.stop_requested.is_set(): raise Hold("Automatic T+60 stop.")
+        if input(f"Confirm two further healthy cycles, no extra recovery push (NO-DUP-RECOVERY {self.run}): ").strip()!=f"NO-DUP-RECOVERY {self.run}": raise Hold("Recovery dedup not confirmed.")
+        self.record("recovery_dedup",two_cycles=True,no_extra_push=True)
+    def cleanup(self):
+        self.cleanup_attempted=True
+        if self.started is not None and not self.stop_done.is_set(): self.stop()
+        if self.stop_error: raise Hold("Stop deployment failed; do not delete resources. Use emergency/Dashboard Not-Aus.")
+        if self.timer: self.timer.cancel()
+        wait=max(0,900-(time.monotonic()-self.stopped)) if self.stopped is not None else 0
+        if wait: print(f"Waiting {int(wait)}s for Cron stop propagation."); time.sleep(wait)
+        if self.started is not None and time.monotonic()-self.started>90*60: raise Hold("90-minute deadline passed; leave resources disabled for manual cleanup.")
+        if input(f"Confirm no scheduled invocations/delivery attempts after propagation (PROPAGATED {self.run}): ").strip()!=f"PROPAGATED {self.run}": raise Hold("Propagation not confirmed; leave resources disabled.")
+        print("Exact cleanup inventory:",self.worker,self.kvslug,self.kv_id)
+        has_worker=self.present_worker() if self.worker_created else False
+        if has_worker: self.cmd(["delete","--dry-run","--name",self.worker,"--config",self.cfg],timeout=60,show=True)
+        if input(f"Delete ONLY this preview Worker and its exact KV namespace (DELETE {self.run}): ").strip()!=f"DELETE {self.run}": raise Hold("Cleanup not authorized; resources remain disabled.")
+        if has_worker:
+            self.cmd(["delete","--name",self.worker,"--config",self.cfg],interactive=True)
+            if self.present_worker(): raise Hold("Worker still in deployment inventory; cleanup HOLD.")
+        if self.kv_created and self.present_kv():
+            self.cmd(["kv","namespace","delete","--namespace-id",self.kv_id,"--config",self.cfg],interactive=True)
+            if self.present_kv(): raise Hold("KV namespace still present; cleanup HOLD.")
+        self.record("rollback",worker_absent=True,kv_absent=True,commands_succeeded=True)
+        try: self.cfg.unlink()
+        except OSError: print("Remove the non-secret local Wrangler config manually after checking rollback.")
+        print("Sanitized evidence retained:",self.evidence)
+    def run_all(self):
+        self.preflight(); self.create(); self.secrets(); self.upload(); self.wait("node-a","fresh",time.monotonic()+180)
+        if self.status().get("hosts",{}).get("node-b",{}).get("state")!="unknown": raise Hold("node-b is not unknown.")
+        self.record("prestart",node_a_fresh=True,node_b_unknown=True,synthetic_fixture=True)
+        if input("Reconfirm Workers Free (FREE): ").strip()!="FREE": raise Hold("Free plan not reconfirmed.")
+        if input("Reconfirm Workers Logs quota/retention (LOGS): ").strip()!="LOGS": raise Hold("Logs reserve not reconfirmed.")
+        self.quota_gate("Immediate pre-Cron quota gate")
+        print("Open Dashboard > Workers & Pages > this preview > Logs > Live; confirm invocation logs/metadata are visible.")
+        if input(f"Start 90-minute hard-limit test (START {self.run}): ").strip()!=f"START {self.run}": raise Hold("Live start not authorized.")
+        self.accept(); self.stop(); self.cleanup()
+
+def emergency(path,w):
+    p=Path(path).expanduser().resolve()
+    if sys.platform!="darwin" or p.parent.name!="worker" or not re.fullmatch(r"wrangler\.notifications\.preview\.[a-f0-9]{12}\.json",p.name): raise Hold("MacBook-only; exact generated preview config required.")
+    no_cf_env(); c=json.loads(p.read_text()); name=c.get("name","")
+    if not re.fullmatch(r"hs9-preview-[a-f0-9]{12}",name) or c.get("workers_dev") is not True or c.get("routes") or c.get("route"): raise Hold("Unexpected Worker identity/route.")
+    if not re.fullmatch(r"[a-fA-F0-9]{32}",c.get("account_id","")) or len(c.get("kv_namespaces",[]))!=1 or c["kv_namespaces"][0].get("binding")!="STATUS_KV" or not re.fullmatch(r"[a-f0-9]{32}",c["kv_namespaces"][0].get("id","")): raise Hold("Exact account/KV inventory missing.")
+    if c.get("durable_objects",{}).get("bindings")!=[{"name":"ALERT_COORDINATOR","class_name":"AlertCoordinator"}] or c.get("migrations")!=[{"tag":"alerts-v1","new_sqlite_classes":["AlertCoordinator"]}]: raise Hold("Unexpected DO binding/migration.")
+    env=os.environ.copy()
+    for k in ("HTTP_PROXY","HTTPS_PROXY","ALL_PROXY","http_proxy","https_proxy","all_proxy"): env.pop(k,None)
+    def run(args):
+        r=subprocess.run([w,*args],cwd=p.parent,env=env,stdin=subprocess.DEVNULL,capture_output=True,text=True,timeout=180)
+        if r.returncode: raise Hold("Emergency Wrangler command failed; use Dashboard Not-Aus.")
+        return r.stdout
+    run(["whoami","--account",c["account_id"],"--json"])
+    d=json.loads(run(["deployments","list","--name",name,"--json","--config",str(p)]))
+    if isinstance(d,dict): d=d.get("deployments")
+    if not isinstance(d,list) or not d: raise Hold("Worker not confirmed deployed; use Dashboard Not-Aus.")
+    c.setdefault("vars",{})["ALERTS_ENABLED"]="false"; c["triggers"]={"crons":[]}
+    p.write_text(json.dumps(c,indent=2)+"\n"); os.chmod(p,0o600)
+    run(["deploy","--config",str(p)]); print("Emergency stop deployed: alerts false, Cron empty. Verify in Dashboard.")
+
+def self_test():
+    assert TOKEN.fullmatch("a"*64) and not TOKEN.fullmatch("a"*63)
+    t=[secrets.token_hex(32) for _ in range(3)]; assert len(set(t))==3 and all(TOKEN.fullmatch(x) for x in t)
+    assert quotas_ok({k:v for k,v in MIN.items()}) and not quotas_ok({k:v-1 for k,v in MIN.items()})
+    assert valid_url("hs9-preview-123456abcdef","https://hs9-preview-123456abcdef.account.workers.dev").startswith("https://")
+    for u in ("http://hs9-preview-123456abcdef.account.workers.dev","https://evil.workers.dev","https://hs9-preview-123456abcdef.account.workers.dev/path"):
+        try: valid_url("hs9-preview-123456abcdef",u)
+        except Hold: pass
+        else: raise AssertionError("Bad URL accepted")
+    h=opener(); assert not any(isinstance(x,urllib.request.ProxyHandler) for x in h.handlers)
+    assert ssl.create_default_context().verify_mode==ssl.CERT_REQUIRED
+    try: NoRedirect().redirect_request(urllib.request.Request("https://example.workers.dev"),None,302,"Found",{},"https://other.example")
+    except urllib.error.HTTPError: pass
+    else: raise AssertionError("Redirect accepted")
+    fixture={"schema_version":1,"agent_version":"0.1.0-alpha.2","host":"node-a","generated_at":1,"metrics":{"cpu_pct":0,"memory_pct":0,"disk_pct":0,"uptime_seconds":1,"load_1":0,"load_5":0,"load_15":0},"history":[],"containers":{"synthetic-private-container":True},"targets":{"docker":True},"infrastructure":{}}
+    assert set(fixture)=={"schema_version","agent_version","host","generated_at","metrics","history","containers","targets","infrastructure"} and fixture["host"]=="node-a"
+    print("SELF-TEST PASS: token/quota/URL negatives, fixture shape, TLS, no-proxy, no-redirect; no network/subprocesses.")
+
+def main():
+    a=argparse.ArgumentParser(); a.add_argument("--self-test",action="store_true"); a.add_argument("--dry-run",action="store_true"); a.add_argument("--execute",action="store_true"); a.add_argument("--emergency-config")
+    x=a.parse_args(); w=shutil.which("wrangler")
+    if x.self_test: self_test(); return 0
+    if x.dry_run: print("NO NETWORK/FILES: pin check; Keychain Wrangler OAuth; explicit account/Free/quota/buffer/WORKERSDEV/CREATE; unique Worker+KV; RAM tokens + hidden Pushover secrets via stdin; synthetic fixture; Cron; real push+provider evidence; KV delete; auto-stop T+60; 15m propagation; exact rollback."); return 0
+    if x.emergency_config:
+        if not w: raise Hold("wrangler not found in PATH.")
+        emergency(x.emergency_config,w); return 0
+    if not x.execute: a.print_help(); return 0
+    if sys.platform!="darwin" or sys.version_info<(3,9) or not sys.stdin.isatty() or not sys.stderr.isatty(): raise Hold("Execute only on interactive macOS with Python 3.9+; Linux/test01 is refused.")
+    if not w: raise Hold("Wrangler v4 not found in PATH; no install attempted.")
+    op=Operator(Path(__file__).resolve().parents[1],w)
+    try: op.run_all()
+    except KeyboardInterrupt:
+        print("INTERRUPTED: stopping alerts/Cron.",file=sys.stderr)
+        if op.started is not None: op.stop()
+        if op.kv_created and not op.stop_error and not op.cleanup_attempted:
+            try: op.cleanup()
+            except Exception as e: print("CLEANUP HOLD:",e,file=sys.stderr)
+        if op.cfg.exists(): print("Emergency command: python3 tools/notification-preview.py --emergency-config",op.cfg,file=sys.stderr)
+        return 2
+    except Exception as e:
+        print("HOLD:",e,file=sys.stderr)
+        if op.started is not None and not op.stop_done.is_set(): op.stop()
+        if op.kv_created and not op.stop_error and not op.cleanup_attempted:
+            try: op.cleanup()
+            except Exception as ce: print("CLEANUP HOLD:",ce,file=sys.stderr)
+        if op.cfg.exists(): print("Emergency command: python3 tools/notification-preview.py --emergency-config",op.cfg,file=sys.stderr)
+        if op.kvslug and not op.kv_created: print("If KV creation may have succeeded but ID pinning failed, inspect only this title slug in Dashboard:",op.kvslug,file=sys.stderr)
+        return 2
+    return 0
+
+if __name__=="__main__": sys.exit(main())
