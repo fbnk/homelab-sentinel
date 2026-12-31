@@ -70,11 +70,13 @@ _DIAGNOSTIC_SECONDARY = None
 
 
 def set_diagnostic_context(stage: str, check: str):
-    global _DIAGNOSTIC_STAGE, _DIAGNOSTIC_CHECK
+    global _DIAGNOSTIC_STAGE, _DIAGNOSTIC_CHECK, _DIAGNOSTIC_SECONDARY
     if stage not in DIAGNOSTIC_STAGES or check not in DIAGNOSTIC_CHECKS:
         _DIAGNOSTIC_STAGE, _DIAGNOSTIC_CHECK = "PREPARE", "OTHER"
+        _DIAGNOSTIC_SECONDARY = None
         raise SafetyError("Diagnostic context rejected an unapproved identifier")
     _DIAGNOSTIC_STAGE, _DIAGNOSTIC_CHECK = stage, check
+    _DIAGNOSTIC_SECONDARY = None
 
 
 def get_diagnostic_context():
