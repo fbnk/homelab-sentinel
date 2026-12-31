@@ -47,7 +47,7 @@ def validate_base_config(c):
     if c["vars"]!={"DNS_HOSTS":"[]","ALERTS_ENABLED":"false","ALERT_DIAGNOSTICS":"true"}: raise Hold("Base config vars mismatch.")
     if not re.fullmatch(r"hs9-[a-f0-9]{16}",c["name"]) or not re.fullmatch(r"[a-f0-9]{32}",c["account_id"]): raise Hold("Base Worker/account identity mismatch.")
     b=c["kv_namespaces"]
-    if not isinstance(b,list) or len(b)!=1 or set(b[0])!={"binding","id"} or b[0]["binding"]!="STATUS_KV" or not re.fullmatch(r"[a-f0-9]{32}",b[0]["id"]): raise Hold("Base config must have exactly one STATUS_KV.")
+    if not isinstance(b,list) or len(b)!=1 or not isinstance(b[0],dict) or set(b[0])!={"binding","id"} or b[0]["binding"]!="STATUS_KV" or not isinstance(b[0]["id"],str) or not re.fullmatch(r"[a-f0-9]{32}",b[0]["id"]): raise Hold("Base config must have exactly one STATUS_KV.")
     if c["durable_objects"]!={"bindings":[{"name":"ALERT_COORDINATOR","class_name":"AlertCoordinator"}]} or c["migrations"]!=[{"tag":"alerts-v1","new_sqlite_classes":["AlertCoordinator"]}]: raise Hold("Base DO/migration shape mismatch.")
     if c["triggers"]!={"crons":[]} or c["observability"]!={"logs":{"enabled":True,"head_sampling_rate":1,"invocation_logs":True,"persist":True}}: raise Hold("Base Cron/observability shape mismatch.")
     return True
@@ -305,7 +305,7 @@ class Operator:
 
 def emergency(path,w):
     p=Path(path).expanduser().resolve()
-    if sys.platform!="darwin" or sys.version_info<(3,9) or p.parent.name!="worker" or not re.fullmatch(r"\\.wrangler\\.hs9-run-[a-f0-9]{12}\\.json",p.name):
+    if sys.platform!="darwin" or sys.version_info<(3,9) or p.parent.name!="worker" or not re.fullmatch(r"\.wrangler\.hs9-run-[a-f0-9]{12}\.json",p.name):
         raise Hold("MacBook-only; exact generated HS9 run config required.")
     no_cf_env()
     c=json.loads(p.read_text())
@@ -341,16 +341,28 @@ def self_test():
     try: NoRedirect().redirect_request(urllib.request.Request("https://example.workers.dev"),None,302,"Found",{},"https://other.example")
     except urllib.error.HTTPError: pass
     else: raise AssertionError("Redirect accepted")
-    fixture={"schema_version":1,"agent_version":"0.1.0-alpha.2","host":"node-a","generated_at":int(time.time()),
-      "metrics":{"cpu_pct":0,"ram_pct":0,"disk_pct":0,"ram_total_bytes":100,"disk_free_bytes":100,"uptime_seconds":1},
-      "history":{"cpu":[],"ram":[]},"containers":{"synthetic-private-container":True},"targets":{"docker":True},"infrastructure":{}}
+    fixture=Operator.snapshot(Operator.__new__(Operator))
     code="import {validSnapshot} from './worker/schema.mjs';let s='';for await(const c of process.stdin)s+=c;const x=JSON.parse(s);if(!validSnapshot(x,'node-a'))process.exit(9);"
     r=subprocess.run(["node","--input-type=module","-e",code],cwd=Path(__file__).resolve().parents[1],input=json.dumps(fixture),text=True,capture_output=True)
     assert r.returncode==0,"Pinned schema.mjs rejected fixture"
     bad=json.loads(json.dumps(fixture));bad["metrics"]["memory_pct"]=0
     r=subprocess.run(["node","--input-type=module","-e",code],cwd=Path(__file__).resolve().parents[1],input=json.dumps(bad),text=True,capture_output=True)
     assert r.returncode!=0,"Invalid fixture unexpectedly accepted"
-    print("SELF-TEST PASS: actual validSnapshot accepts test fixture/rejects invalid; TLS/no-proxy/no-redirect; no Cloudflare network.")
+    assert kv_list_args(Path("cfg"))==["kv","namespace","list","--config","cfg"] and "--json" not in kv_list_args(Path("cfg"))
+    base={"name":"hs9-0123456789abcdef","main":"notifications-entry.mjs","compatibility_date":"2026-01-01","account_id":"a"*32,"workers_dev":False,"preview_urls":False,"vars":{"DNS_HOSTS":"[]","ALERTS_ENABLED":"false","ALERT_DIAGNOSTICS":"true"},"kv_namespaces":[{"binding":"STATUS_KV","id":"b"*32}],"durable_objects":{"bindings":[{"name":"ALERT_COORDINATOR","class_name":"AlertCoordinator"}]},"migrations":[{"tag":"alerts-v1","new_sqlite_classes":["AlertCoordinator"]}],"triggers":{"crons":[]},"observability":{"logs":{"enabled":True,"head_sampling_rate":1,"invocation_logs":True,"persist":True}}}
+    assert validate_base_config(base)
+    for dev in (True,False):
+        active=json.loads(json.dumps(base)); active["workers_dev"]=dev; active["vars"]["ALERTS_ENABLED"]="true"; active["triggers"]={"crons":["* * * * *"]}
+        assert valid_run_config(active,base)
+        stopped=stop_config(active); assert stopped["workers_dev"] is False and stopped["vars"]["ALERTS_ENABLED"]=="false" and stopped["triggers"]=={"crons":[]}
+    class StopProbe:
+        def __init__(self): self.stop_requested=threading.Event(); self.stop_done=threading.Event(); self.stop_error=None; self.lock=threading.Lock(); self.stopped=None
+        def config(self,**kwargs): self.config_args=kwargs
+        def deploy(self): raise RuntimeError("synthetic stop deploy failure")
+        def record(self,*a,**k): raise AssertionError("failed stop must not record success")
+    probe=StopProbe(); Operator.stop(probe)
+    assert probe.stop_error=="synthetic stop deploy failure" and probe.stop_done.is_set() and probe.config_args=={"alerts":False,"cron":False,"workers_dev":False}
+    print("SELF-TEST PASS: actual snapshot() accepted/rejected by pinned validSnapshot; KV CLI regression; exact config shape; workers_dev true/false stop regression; stop-deploy failure HOLD; TLS/no-proxy/no-redirect; no Cloudflare network.")
 
 def main():
     a=argparse.ArgumentParser(); a.add_argument("--config"); a.add_argument("--self-test",action="store_true"); a.add_argument("--dry-run",action="store_true"); a.add_argument("--execute",action="store_true"); a.add_argument("--emergency-config")
