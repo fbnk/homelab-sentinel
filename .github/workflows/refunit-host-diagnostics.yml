@@ -1,0 +1,36 @@
+name: Read-only hosted runner diagnostics
+on:
+  push:
+    branches:
+      - review/systemd255-host-diagnostics
+permissions: {}
+jobs:
+  prerequisites:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/review/systemd255-host-diagnostics' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - name: Identify the disposable host without mutations
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          printf 'RUNNER_ENVIRONMENT=%s\nRUNNER_OS=%s\n' "$RUNNER_ENVIRONMENT" "$RUNNER_OS"
+          printf 'IMAGE_OS=%s\nIMAGE_VERSION=%s\n' "${ImageOS:-unknown}" "${ImageVersion:-unknown}"
+          printf 'HOSTNAME=%s\n' "$(hostname)"
+          /usr/bin/python3 -I -c 'import socket; print("PYTHON_HOSTNAME="+socket.gethostname())'
+          printf 'PID1=%s\n' "$(cat /proc/1/comm)"
+          grep -E '^(ID|VERSION_ID)=' /etc/os-release
+          systemctl --version | sed -n '1p'
+          set +e
+          vm=$(systemd-detect-virt --vm)
+          rc=$?
+          set -e
+          printf 'VM=%s\nVM_RC=%s\n' "$vm" "$rc"
+          if /usr/bin/python3 -I -c 'from dbus.bus import BusConnection'; then
+            printf 'PYTHON_DBUS=available\n'
+          else
+            printf 'PYTHON_DBUS=unavailable\n'
+          fi
+          printf 'READ_ONLY_DIAGNOSTICS_COMPLETE\n'
