@@ -28,7 +28,7 @@ jobs:
           test -f tests/native/refunit-proof.py && test ! -L tests/native/refunit-proof.py
           test -f tests/native/sandbox_runner.py && test ! -L tests/native/sandbox_runner.py
           printf '%s  %s\n' \
-            5bee3c05122787a811a05d3130b34556f42c65cf7d0a67d0e456231bb61956ff tests/native/refunit-proof.py \
+            519a6627a575786059cc717cd1b1dfab43270376049845bd342e1dc480239674 tests/native/refunit-proof.py \
             7231c3b33304d5dd3247638f47612e9dc4f48ae6ffa68096b667e46e3d4a24ad tests/native/sandbox_runner.py | sha256sum -c -
           test "$(git hash-object tests/native/sandbox_runner.py)" = 5e42cabaf4970b6dc8e96f38b98cec2552f106f0
           /usr/bin/python3 -I -c 'from dbus.bus import BusConnection'
@@ -49,7 +49,7 @@ jobs:
           sudo install -o root -g root -m 0600 tests/native/refunit-proof.py "$stage/refunit-proof.py"
           sudo install -o root -g root -m 0600 tests/native/sandbox_runner.py "$stage/sandbox_runner.py"
           printf '%s  %s\n' \
-            5bee3c05122787a811a05d3130b34556f42c65cf7d0a67d0e456231bb61956ff "$stage/refunit-proof.py" \
+            519a6627a575786059cc717cd1b1dfab43270376049845bd342e1dc480239674 "$stage/refunit-proof.py" \
             7231c3b33304d5dd3247638f47612e9dc4f48ae6ffa68096b667e46e3d4a24ad "$stage/sandbox_runner.py" | sudo sha256sum -c -
           sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,RUNNER_OS \
             /usr/bin/python3 -I "$stage/refunit-proof.py" \

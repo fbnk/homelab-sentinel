@@ -429,7 +429,7 @@ def exercise(source,hostname):
             sock.close()
         # On an unexpected failure, preserve all owned artifacts/evidence and
         # let the synthetic units' 10s start bounds terminate them. Do not stop,
-        # reset-failed, recursively remove, or otherwise mutate state.
+        # reset failed units, recursively remove, or otherwise mutate state.
         if not clean:
             print("HOLD: inspect synthetic inventory "+str(root),flush=True)
     # All checks first, then exact identity-authorized nonrecursive cleanup.
