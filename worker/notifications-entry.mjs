@@ -2,7 +2,7 @@
 // remains usable without Durable Objects or scheduled notifications.
 import {DurableObject} from "cloudflare:workers";
 import {handle} from "./index.mjs";
-import {runAlertCycle} from "./alert-cycle.mjs";
+import {runAlertCycle, validState} from "./alert-cycle.mjs";
 import {pushoverSettings} from "./pushover.mjs";
 import {runScheduled, diagnostic} from "./scheduler.mjs";
 
@@ -12,6 +12,8 @@ export class AlertCoordinator extends DurableObject {
     this.storage=ctx.storage;
     this.env=env;
     this.busy=false;
+    // Opt-in evidence that this named Durable Object was reconstructed.
+    diagnostic(env,"coordinator","constructed");
   }
   async fetch(request) {
     const path=new URL(request.url).pathname;
@@ -39,8 +41,29 @@ export class AlertCoordinator extends DurableObject {
         mark("credentials_check");
         pushoverSettings(this.env);
         mark("state_read");
-        // Read-only: never advances an incident or sends a push.
-        await this.storage.get("alert-state-v1");
+        // Validate with the exact policy validator used by alert processing.
+        // The probe is only an evidence path; it never repairs or advances state.
+        const saved=await this.storage.get("alert-state-v1");
+        const members=JSON.parse(this.env.DNS_HOSTS??"[]");
+        if (!validState(saved,status,[...members].sort(),now)) {
+          mark("probe_state_invalid");
+          throw Error("Invalid alert state");
+        }
+        const active=Object.entries(saved.rows).filter(([,row])=>row.active);
+        if (active.length===0) {
+          mark("probe_state_inactive");
+        } else {
+          const [key]=active[0];
+          const host=key.endsWith(":heartbeat") ? key.slice(0,-":heartbeat".length) : null;
+          const exactHeartbeat=active.length===1 && Object.keys(status.hosts).length===2 &&
+            host!==null && status.hosts[host]?.state==="stale" &&
+            Object.entries(saved.rows).every(([rowKey,row])=>row.active===(rowKey===key));
+          if (!exactHeartbeat) {
+            mark("probe_state_invalid");
+            throw Error("Unexpected active incident state");
+          }
+          mark("probe_state_active");
+        }
         mark("probe_ok");
         return new Response(null,{status:204});
       }
