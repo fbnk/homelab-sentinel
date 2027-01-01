@@ -48,8 +48,13 @@ files under /run/systemd/system plus a private /run directory containing
 its own test payload and sockets. It does a daemon-reload and starts only
 those names; all starts have bounded timeouts. Preflight rejects conflicting
 unit paths, enable links, and drop-ins (including generic service drop-ins).
+A legitimate generic service drop-in can exist on a hosted image; this is
+an intentionally conservative prerequisite HOLD, not a defect in the runner.
+Do not remove or change any such drop-in to force the test to execute.
 After controlled terminal checks, exact inventoried files/socket identities
-are verified before individual unlink and cleanup reload. Unexpected
+are verified before individual unlink and cleanup reload. Every one of the
+five synthetic manager objects must then read not-found/inactive/dead, PID 0,
+with no references, fragment, drop-ins or queued job. Unexpected
 conditions produce HOLD and preserve artifacts; no blanket stop/reset-failed,
 recursive deletion, secret collection or persistent install. The disposable
 job VM is the final containment boundary. Native script logs only test

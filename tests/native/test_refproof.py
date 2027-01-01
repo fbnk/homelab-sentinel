@@ -6,6 +6,7 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+from types import SimpleNamespace
 
 HERE = Path(__file__).resolve().parent
 SOURCE = HERE/"sandbox_runner.py"
@@ -64,6 +65,25 @@ class Offline(unittest.TestCase):
                      "--hostname","test01"],env=env,text=True,capture_output=True,timeout=2)
         self.assertEqual(result.returncode,2)
         self.assertIn("HOLD:",result.stderr)
+
+    def test_manager_cleanup_must_prove_exact_absence(self):
+        unit = "hsrefproof" + "ab" * 16 + "fast.service"
+        fields = dict(Id=unit, LoadState="not-found", ActiveState="inactive", SubState="dead",
+                      MainPID="0", Refs="", DropInPaths="", Job="", FragmentPath="")
+        def output(values, rc=0):
+            return SimpleNamespace(returncode=rc, stdout="".join(f"{k}={v}\n" for k,v in values.items()))
+        for rc in (0,1,4):
+            with patch.object(P,"ctl",return_value=output(fields,rc)):
+                P.assert_removed(unit)
+        for name,value in dict(Id="foreign.service",LoadState="loaded",ActiveState="active",
+                               SubState="running",MainPID="100",Refs=":1.23",DropInPaths="/foreign",
+                               Job="17",FragmentPath="/foreign").items():
+            with self.subTest(name=name), patch.object(P,"ctl",return_value=output(fields|{name:value})):
+                with self.assertRaises(P.SafetyError): P.assert_removed(unit)
+        with patch.object(P,"ctl",return_value=output(fields,2)):
+            with self.assertRaises(P.SafetyError): P.assert_removed(unit)
+        with patch.object(P,"ctl",return_value=output({k:v for k,v in fields.items() if k!="Refs"})):
+            with self.assertRaises(P.SafetyError): P.assert_removed(unit)
 
     def test_negative_is_exact(self):
         def fail():

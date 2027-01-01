@@ -54,17 +54,22 @@ def require(cond, marker):
         raise SafetyError(marker)
 
 
-def command(*args, timeout=5):
-    return subprocess.run(args, cwd="/", env=ENV, check=True, timeout=timeout,
+def command(*args, timeout=5, check=True):
+    return subprocess.run(args, cwd="/", env=ENV, check=check, timeout=timeout,
                           text=True, capture_output=True)
 
 
-def ctl(*args, timeout=5):
-    return command("/usr/bin/systemctl", "--system", "--no-pager", *args, timeout=timeout)
+def ctl(*args, timeout=5, check=True):
+    return command("/usr/bin/systemctl", "--system", "--no-pager", *args,
+                   timeout=timeout, check=check)
 
 
-def get_fields(unit, keys):
-    rows = ctl("show", "--all", "--property="+",".join(keys), unit).stdout
+def get_fields(unit, keys, *, absent=False):
+    response = ctl("show", "--all", "--property="+",".join(keys), unit,
+                   check=not absent)
+    if absent:
+        require(response.returncode in (0, 1, 4), "unexpected absent-unit query status")
+    rows = response.stdout
     result = {}
     for row in rows.splitlines():
         key, sep, value = row.partition("=")
@@ -274,6 +279,16 @@ def wait_terminal(unit):
     raise SafetyError("synthetic unit not terminal")
 
 
+def assert_removed(unit):
+    # systemd 255 renders the no-job (0, object-path) tuple as an empty Job=.
+    fields = get_fields(unit, ("Id", "LoadState", "ActiveState", "SubState", "MainPID",
+                               "Refs", "DropInPaths", "Job", "FragmentPath"), absent=True)
+    require(fields == {"Id": unit, "LoadState": "not-found", "ActiveState": "inactive",
+                       "SubState": "dead", "MainPID": "0", "Refs": "",
+                       "DropInPaths": "", "Job": "", "FragmentPath": ""},
+            "synthetic unit still loaded, referenced, active or queued")
+
+
 def verify_release(observer,unit,old):
     fields = get_fields(unit,("Id","Refs"))
     require(fields["Id"] == unit and observer.sender in fields["Refs"].split()
@@ -457,6 +472,9 @@ def exercise(source,hostname):
     ctl("daemon-reload",timeout=10)
     inventory(list(names.values()),{})
     require(not os.path.lexists(root),"synthetic root retained unexpectedly")
+    for unit in names.values():
+        assert_removed(unit)
+    print("PASS verified manager cleanup: five synthetic units not-found, no refs or jobs", flush=True)
     print("NATIVE REFUNIT CONTROL PASS (synthetic units only; no Sentinel acceptance)",flush=True)
 
 
