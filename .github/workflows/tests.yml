@@ -72,4 +72,14 @@ jobs:
           node-version: '22'
       - run: python -m sentinel --config examples/agent.toml --dry-run --local-only > "$RUNNER_TEMP/sentinel-fixture.json"
       - run: SENTINEL_FIXTURE="$RUNNER_TEMP/sentinel-fixture.json" node --test worker/test.mjs worker/kv-bulk.test.mjs worker/d1-status.test.mjs worker/notification-capacity.test.mjs worker/host-capacity-boundary.test.mjs
+      - name: Mixed-version recovery downgrade
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin=f60b76dd41563d9fc1a35a7136da172cd5dceb80
+          git fetch --no-tags --depth=1 origin "$pin"
+          test "$(git rev-parse FETCH_HEAD)" = "$pin"
+          fixture=$(mktemp -d "$RUNNER_TEMP/sentinel-alpha2.XXXXXX")
+          git archive "$pin" worker | tar -x -C "$fixture"
+          ALPHA2_WORKER_DIR="$fixture/worker" node --test worker/mixed-version-recovery.test.mjs
       - run: PYTHONPATH=. python tests/e2e_transport.py "$RUNNER_TEMP/sentinel-fixture.json"
