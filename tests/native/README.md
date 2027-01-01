@@ -141,13 +141,18 @@ not prevent safe handling of the other probe.
 Stop failures are recorded independently for each owned invocation, including
 command failures and timeouts, so one failed stop does not skip the other probe.
 
-One test01 compatibility risk remains intentionally unresolved: systemd may
-reap or garbage-collect an inactive oneshot unit's transient state after exit.
-A subsequent `systemctl show` can then lack the prior InvocationID even when
-the probe process exited successfully, producing a false HOLD. This has not
-been confirmed as a defect on test01. Preserve the diagnostic and inspect the
-actual manager behavior before changing the runner; do not weaken invocation
-identity checks speculatively.
+On 2027-01-01, a controlled native sandbox replay on disposable test01
+(Ubuntu 24.04, systemd 255) at HEAD
+`f77fb96850ba8547717ea6109382732df90d56b9` reported HOLD at
+`INACTIVE / INACTIVE_SUCCESS` after the local collector probe. The system
+manager journal recorded STARTING, successful deactivation and FINISHED
+(`JOB_RESULT=done`) for the same invocation; a subsequent manager state query
+showed an empty InvocationID and zeroed execution timestamps. This strongly
+supports loss of inactive unit state through garbage collection, but does not
+directly prove the GC event or provide an explicit process exit code. The
+reference-based completion proof above is a targeted runner correction, not
+yet native validation or permission to replay. Preserve the prior HOLD evidence
+and require a separate native systemd 255 reference control before replaying.
 
 These are active probes of the installed units with a temporary test payload
 in place of the normal application command. They do not prove normal
@@ -173,8 +178,12 @@ retained operator-fixture happy-path/cleanup, and the complete ordered
 upload/helper protocol with a local framed TCP nonce exchange. These are
 offline behavioral tests, not native systemd evidence.
 
-No native runner has been executed. Native PASS remains pending independent
-review, green CI and Fabian's explicit execution on disposable `test01`.
+Earlier native rollback evidence covers fresh install, upload onboarding and
+reinstall compensation following controlled ordinary exceptions on test01; it
+does not establish crash or power-loss recovery. The later sandbox replay
+described above remains HOLD. Offline tests and CI do not establish native
+sandbox PASS; the corrected runner requires independent review, a successful
+isolated systemd 255 control and a separately authorized native replay.
 
 
 ## Typed systemd credential policy
