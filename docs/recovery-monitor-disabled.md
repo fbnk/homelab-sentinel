@@ -31,6 +31,8 @@ If the monitor is later configured, the collector requires a newly generated
 helper snapshot matching that configuration. An old snapshot containing
 `disabled` is rejected and treated as unknown until the helper publishes
 fresh configured-monitor observations.
+After changing either configured monitor unit, run the helper successfully and
+verify a fresh observation before attributing status to the new monitor pair.
 
 ## Consumer behavior
 
@@ -38,7 +40,8 @@ The Worker accepts `disabled` only for `recovery.monitor_status`. Recovery
 aggregation ignores that one field only. Every other required recovery field
 must independently be `ok`; `unknown` blocks resolution and failures remain
 degraded. The Scriptable widget treats disabled monitor as neutral, while
-missing or unsupported required values remain partial/degraded.
+missing or unsupported required values remain partial/degraded. The widget can
+display a running backup as healthy, but this does not clear an alert incident.
 
 ## Upgrade and rollback order
 
