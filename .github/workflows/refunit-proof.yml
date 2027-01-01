@@ -1,0 +1,59 @@
+# REVIEW ONLY: not under .github/workflows; no native execution by this file.
+# Once independently reviewed, install exact bytes only on the dedicated
+# review/systemd255-refproof-execution evidence branch, once. Never main.
+name: Isolated systemd 255 reference proof
+on:
+  push:
+    branches:
+      - review/systemd255-refproof-execution
+permissions:
+  contents: read
+jobs:
+  refunit:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/review/systemd255-refproof-execution' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Validate immutable inputs without privilege
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test -f tests/native/refunit-proof.py && test ! -L tests/native/refunit-proof.py
+          test -f tests/native/sandbox_runner.py && test ! -L tests/native/sandbox_runner.py
+          printf '%s  %s\n' \
+            d7ab7ff32906d00ae90a164c1f62b65df64cafbbd66bff15d7675f2bc58a6950 tests/native/refunit-proof.py \
+            7231c3b33304d5dd3247638f47612e9dc4f48ae6ffa68096b667e46e3d4a24ad tests/native/sandbox_runner.py | sha256sum -c -
+          test "$(git hash-object tests/native/sandbox_runner.py)" = 5e42cabaf4970b6dc8e96f38b98cec2552f106f0
+          /usr/bin/python3 -I -c 'from dbus.bus import BusConnection'
+          /usr/bin/python3 -I tests/native/refunit-proof.py --source tests/native/sandbox_runner.py --offline-check
+          (cd tests/native && /usr/bin/python3 -m unittest -v test_refproof.py)
+      - name: Native synthetic reference test (isolated hosted VM only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_ACTIONS" = true
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          test "$RUNNER_OS" = Linux
+          test -f tests/native/refunit-proof.py && test ! -L tests/native/refunit-proof.py
+          test -f tests/native/sandbox_runner.py && test ! -L tests/native/sandbox_runner.py
+          stage=$(sudo mktemp -d /run/hsrefproof-stage.XXXXXXXX)
+          [[ "$stage" =~ ^/run/hsrefproof-stage\.[a-zA-Z0-9]{8}$ ]]
+          test "$(sudo stat -c '%u:%g:%a' "$stage")" = '0:0:700'
+          sudo install -o root -g root -m 0600 tests/native/refunit-proof.py "$stage/refunit-proof.py"
+          sudo install -o root -g root -m 0600 tests/native/sandbox_runner.py "$stage/sandbox_runner.py"
+          printf '%s  %s\n' \
+            d7ab7ff32906d00ae90a164c1f62b65df64cafbbd66bff15d7675f2bc58a6950 "$stage/refunit-proof.py" \
+            7231c3b33304d5dd3247638f47612e9dc4f48ae6ffa68096b667e46e3d4a24ad "$stage/sandbox_runner.py" | sudo sha256sum -c -
+          sudo --preserve-env=GITHUB_ACTIONS,RUNNER_ENVIRONMENT,RUNNER_OS \
+            /usr/bin/python3 -I "$stage/refunit-proof.py" \
+            --source "$stage/sandbox_runner.py" \
+            --native-github-hosted-ubuntu-24.04 --hostname "$(hostname)"
+          sudo rm -- "$stage/refunit-proof.py" "$stage/sandbox_runner.py"
+          sudo rmdir -- "$stage"
