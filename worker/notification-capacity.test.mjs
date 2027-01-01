@@ -2,23 +2,19 @@
 // Node >=22: node --test worker/notification-capacity.test.mjs
 import assert from "node:assert/strict";
 import {test} from "node:test";
-import {registerHooks} from "node:module";
+import {register} from "node:module";
 import {DatabaseSync} from "node:sqlite";
 import {readFileSync} from "node:fs";
 
-const hook=registerHooks({resolve(specifier,context,next){
-  if(specifier==="cloudflare:workers") return {url:"data:text/javascript,export%20class%20DurableObject%20%7B%7D",shortCircuit:true};
-  return next(specifier,context);
-}});
+register("./test-support/cloudflare-workers-loader.mjs",import.meta.url);
 const {default:entry,AlertCoordinator}=await import("./notifications-entry.mjs");
-hook.deregister();
 const t=1800000000;
 const keys=["cron","ids","stubs","ticks","reads","keys","writes","deletes","lists","selects","upserts","gets","puts","pushes"];
 const zero=()=>Object.fromEntries(keys.map(k=>[k,0]));
 const token=i=>(i+2).toString(16).padStart(64,"0");
 const read="a".repeat(64);
 for(const n of [1,2,5,10]) for(const mode of ["direct","bulk","d1"]) {
-  test(n+" hosts / "+mode,async ctx=>{
+  test(n+" hosts / "+mode,{timeout:10000},async ctx=>{
     let now=t, c=zero(), saved, coordinator, fail=false, gate, entered;
     const cache=new Map(), sizes={}, messages=[];
     const hosts=Array.from({length:n},(_,i)=>"node-"+i);
@@ -85,7 +81,11 @@ for(const n of [1,2,5,10]) for(const mode of ["direct","bulk","d1"]) {
       let release;gate=new Promise(r=>{release=r;});
       const started=new Promise(r=>{entered=r;});
       const first=tick();
-      try{await started;await tick();}finally{release();gate=undefined;await first;}
+      let timer;
+      const deadline=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("busy gate timeout")),2000);});
+      try{await Promise.race([started,first.then(()=>{throw Error("first tick completed before gate");}),deadline]);
+        await Promise.race([tick(),deadline]);
+      }finally{clearTimeout(timer);release();gate=undefined;await first;}
     });
     now=t+600;
     await measure("stale",{...route,...load,gets:1,puts:1,pushes:1},tick);
