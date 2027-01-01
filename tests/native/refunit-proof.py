@@ -139,17 +139,19 @@ def validate_names(names):
 
 
 def check_host_identity(hostname, actual, env):
-    # This additional narrow check is based on the observed hosted image,
-    # not a general claim about GitHub runner naming or VM attestation.
+    # GitHub assigns ephemeral runner names without a stable naming contract.
+    # Name equality and a safe label exclude known persistent Lab/Test hosts;
+    # containment relies on the explicitly bound, hosted GitHub job and VM checks.
     expected = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
                 "RUNNER_OS": "Linux", "GITHUB_REPOSITORY": "fbnk/homelab-sentinel",
                 "GITHUB_EVENT_NAME": "push",
-                "GITHUB_REF": "refs/heads/review/systemd255-refproof-execution-v2",
+                "GITHUB_REF": "refs/heads/review/systemd255-refproof-execution-v3",
                 "ImageOS": "ubuntu24", "ImageVersion": "20261129.29.1"}
     require(all(env.get(k)==v for k,v in expected.items()),
             "unexpected hosted workflow or image identity")
-    require(actual == hostname and re.fullmatch(r"runnervm[a-z0-9]{5}", actual),
-            "unexpected hosted runner hostname")
+    require(actual == hostname and re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?", actual)
+            and not actual.lower().startswith(("lab", "test")),
+            "unexpected or explicitly prohibited hosted runner hostname")
 
 
 def guard(hostname):

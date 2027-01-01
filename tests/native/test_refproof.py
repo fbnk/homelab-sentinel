@@ -69,13 +69,14 @@ class Offline(unittest.TestCase):
     def test_host_identity_bound_to_observed_image_and_workflow(self):
         env = {"GITHUB_ACTIONS":"true", "RUNNER_ENVIRONMENT":"github-hosted", "RUNNER_OS":"Linux",
                "GITHUB_REPOSITORY":"fbnk/homelab-sentinel", "GITHUB_EVENT_NAME":"push",
-               "GITHUB_REF":"refs/heads/review/systemd255-refproof-execution-v2",
+               "GITHUB_REF":"refs/heads/review/systemd255-refproof-execution-v3",
                "ImageOS":"ubuntu24", "ImageVersion":"20261129.29.1"}
-        P.check_host_identity("runnervmdxvd2", "runnervmdxvd2", env)
+        for good in ("runnervmdxvd2", "fv-az1-2", "runner-7ABC", "runnervmxyz987"):
+            P.check_host_identity(good, good, env)
         for name in env:
             with self.subTest(name=name), self.assertRaises(P.SafetyError):
                 P.check_host_identity("runnervmdxvd2", "runnervmdxvd2", env|{name:"unexpected"})
-        for bad in ("test01", "lab01", "lab02", "fv-az1-2", "runnervm", "runnervmaaaaaa", "runnervm!aaaa"):
+        for bad in ("test01", "lab01", "lab02", "LAB03", "TEST99", "", "runner!aaaa", "runner.", "-host", "host-", "a"*64, "one/two"):
             with self.subTest(host=bad), self.assertRaises(P.SafetyError):
                 P.check_host_identity(bad,bad,env)
         with self.assertRaises(P.SafetyError):

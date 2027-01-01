@@ -1,7 +1,7 @@
 # Independent systemd 255 RefUnit diagnostic (test-only candidate)
 
-**Offline review candidate only. Prior execution stopped at the hostname
-prerequisite before any synthetic unit was created.** Not an
+**Offline review candidate only. Two prior hosted executions stopped at
+the hostname prerequisite before any synthetic unit was created.** Not an
 installer acceptance, systemd sandbox acceptance, rollback acceptance, or
 release gate approval. No Sentinel runtime units, paths, credentials,
 deployments or production resources are involved.
@@ -24,13 +24,16 @@ execution of untrusted code. Do not execute on test01/lab01/lab02,
 self-hosted runners or any persistent host. No package install is included:
 if `/usr/bin/python3` cannot import `dbus.bus`, hold rather than modifying
 the host. Guard requires root with isolated interpreter, GitHub-hosted
-Linux runner indicators, exact repository/event/execution-v2 branch and
-image `ubuntu24`/`20261129.29.1`, explicit hostname matching the conservative
-`runnervm` plus five lowercase alphanumeric characters pattern, Ubuntu
+Linux runner indicators, exact repository/event/execution-v3 branch and
+image `ubuntu24`/`20261129.29.1`, explicit hostname equality, valid DNS
+label and exclusion of lab/test prefixes regardless of case, Ubuntu
 24.04, PID 1 systemd, systemd major release 255, Microsoft VM detection
-and a trusted root-owned unit directory. The pattern is limited to the
-example observed in an independent unprivileged diagnostic (run
-53146277466); it is not guaranteed stable and a mismatch remains HOLD. The
+and a trusted root-owned unit directory. GitHub does not provide a stable
+runner hostname pattern; both narrower guarded attempts safely held. The
+reviewed branch, hosted runner environment and pinned image are the
+containment conditions; a hostname alone is not an environment identity.
+The workflow prints only the selected host prerequisite markers before
+privilege for diagnostic context. The
 environment/hostname guards are defense-in-depth, not a cryptographic
 attestation of the VM's provenance. Unexpected runner images hold.
 
