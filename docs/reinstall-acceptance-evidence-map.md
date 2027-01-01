@@ -10,7 +10,7 @@ Historical native candidate: `6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9`. Current
 | Validate configuration, ownership, permissions and conflicts | Offline negative regression references below; #29 alone is insufficient. |
 | Preserve configuration and credentials without printing secrets | #29 reports preserved bytes, ownership, permissions and checked inodes. |
 | No automatic activation | #29 reports no automatic service start or timer enablement. |
-| Success, invalid configuration, conflicts and normal rollback | Regular success documented in #29; offline negative and rollback regression references below; independent native rollback evidence linkage pending. Do not substitute sandbox tests for rollback or vice versa. |
+| Success, invalid configuration, conflicts and normal rollback | Regular success documented in #29; offline negative and rollback regression references below; historical native rollback evidence below. Do not substitute sandbox tests for rollback or vice versa. |
 | Document supported scenarios and crash limitations | #29 and [lifecycle guide](../deploy/README.md#configuration-preserving-reinstall) distinguish normal rollback from crash recovery. |
 
 ## Offline regression evidence
@@ -27,10 +27,22 @@ Independent operator report: on test01 as an unprivileged user, Python 3.12, exa
 | Normal failure rollback and collision preservation | [L503–517](https://github.com/fbnk/homelab-sentinel/blob/0b3c6a6aad6add63e3b646d701bfe650982dccce/tests/test_reinstall.py#L503-L517), [L518–530](https://github.com/fbnk/homelab-sentinel/blob/0b3c6a6aad6add63e3b646d701bfe650982dccce/tests/test_reinstall.py#L518-L530) |
 | CLI plan and operation with fake system paths | [L531 onward](https://github.com/fbnk/homelab-sentinel/blob/0b3c6a6aad6add63e3b646d701bfe650982dccce/tests/test_reinstall.py#L531) |
 
+## Historical native normal-failure rollback
+
+Operator-reported terminal evidence, 2026-12-31 08:30:42 UTC, independently evidence-reviewed. No new native reproduction was performed by the independent reviewer.
+
+- Bootstrap commit: `9550529ce1248d64de545deaadfbeea1e34d4269`; bootstrap blob: `ab545b26809319216694646dae34ea301efb7a5f`.
+- Runtime commit: `6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9`.
+- Rollback runner blob: `836663c2fcd9831475fbeeb3d0d7fdfe63c78de1`, independently verified unchanged at #30 commit `f77fb96850ba8547717ea6109382732df90d56b9`.
+
+Sanitized operator result: HOST GUARD PASS; PINNED RUNTIME PASS; ROLLBACK FRESH INSTALL PASS; ROLLBACK UPLOAD ONBOARDING PASS; ROLLBACK REINSTALL PASS; CLEANUP PASS; RESULT PASS (native managed-path rollback; normal exception only).
+
+This covers normal injected exceptions after actual systemd manager reload on the historical pinned runtime. It does not establish crash or power-loss recovery, native sandbox acceptance, or equivalent results for the current Main payload. Identical rollback runner bytes do not establish identical installed runtime behavior.
+
 ## Applicability to the newer candidate
 
 GitHub comparison of the historical native candidate with the comparison baseline reports no changes under deploy/ and changes to four collector modules: sentinel/__main__.py, sentinel/agent.py, sentinel/checks.py and sentinel/config.py. The installer and unit definitions are therefore unchanged in that comparison, but the full installed payload is not identical. Historical native results must remain attributed to the historical candidate; they are not a fresh native acceptance of the newer payload.
 
 Post-reinstall recurrence was not repeated in #29. The loopback HTTPS receiver was not Cloudflare. The separate native sandbox gate remains open. No crash-durable recovery, layout migration, live notifications or release approval is implied.
 
-Before closing #12, independently review the mapped offline evidence, attach the exact independently accepted rollback evidence and decide whether additional native regression on the release candidate is required. Keep the issue open until that decision.
+Before closing #12, independently review this consolidated evidence map and decide whether additional native regression on the release candidate is required. Keep the issue open until that decision.
