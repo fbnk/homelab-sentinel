@@ -66,6 +66,21 @@ class Offline(unittest.TestCase):
         self.assertEqual(result.returncode,2)
         self.assertIn("HOLD:",result.stderr)
 
+    def test_host_identity_bound_to_observed_image_and_workflow(self):
+        env = {"GITHUB_ACTIONS":"true", "RUNNER_ENVIRONMENT":"github-hosted", "RUNNER_OS":"Linux",
+               "GITHUB_REPOSITORY":"fbnk/homelab-sentinel", "GITHUB_EVENT_NAME":"push",
+               "GITHUB_REF":"refs/heads/review/systemd255-refproof-execution-v2",
+               "ImageOS":"ubuntu24", "ImageVersion":"20261129.29.1"}
+        P.check_host_identity("runnervmdxvd2", "runnervmdxvd2", env)
+        for name in env:
+            with self.subTest(name=name), self.assertRaises(P.SafetyError):
+                P.check_host_identity("runnervmdxvd2", "runnervmdxvd2", env|{name:"unexpected"})
+        for bad in ("test01", "lab01", "lab02", "fv-az1-2", "runnervm", "runnervmaaaaaa", "runnervm!aaaa"):
+            with self.subTest(host=bad), self.assertRaises(P.SafetyError):
+                P.check_host_identity(bad,bad,env)
+        with self.assertRaises(P.SafetyError):
+            P.check_host_identity("runnervmdxvd2", "runnervmabc12", env)
+
     def test_manager_cleanup_must_prove_exact_absence(self):
         unit = "hsrefproof" + "ab" * 16 + "fast.service"
         fields = dict(Id=unit, LoadState="not-found", ActiveState="inactive", SubState="dead",

@@ -1,6 +1,7 @@
 # Independent systemd 255 RefUnit diagnostic (test-only candidate)
 
-**Offline review candidate only. Native execution not performed.** Not an
+**Offline review candidate only. Prior execution stopped at the hostname
+prerequisite before any synthetic unit was created.** Not an
 installer acceptance, systemd sandbox acceptance, rollback acceptance, or
 release gate approval. No Sentinel runtime units, paths, credentials,
 deployments or production resources are involved.
@@ -23,9 +24,13 @@ execution of untrusted code. Do not execute on test01/lab01/lab02,
 self-hosted runners or any persistent host. No package install is included:
 if `/usr/bin/python3` cannot import `dbus.bus`, hold rather than modifying
 the host. Guard requires root with isolated interpreter, GitHub-hosted
-Linux runner indicators, exact explicit hostname matching the conservative
-`fv-azN-N` pattern, Ubuntu 24.04, PID 1 systemd, systemd major release 255,
-VM detection microsoft/kvm and a trusted root-owned unit directory. The
+Linux runner indicators, exact repository/event/execution-v2 branch and
+image `ubuntu24`/`20261129.29.1`, explicit hostname matching the conservative
+`runnervm` plus five lowercase alphanumeric characters pattern, Ubuntu
+24.04, PID 1 systemd, systemd major release 255, Microsoft VM detection
+and a trusted root-owned unit directory. The pattern is limited to the
+example observed in an independent unprivileged diagnostic (run
+53146277466); it is not guaranteed stable and a mismatch remains HOLD. The
 environment/hostname guards are defense-in-depth, not a cryptographic
 attestation of the VM's provenance. Unexpected runner images hold.
 

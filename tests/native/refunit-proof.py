@@ -138,15 +138,24 @@ def validate_names(names):
                     for n in names), "unexpected synthetic names")
 
 
+def check_host_identity(hostname, actual, env):
+    # This additional narrow check is based on the observed hosted image,
+    # not a general claim about GitHub runner naming or VM attestation.
+    expected = {"GITHUB_ACTIONS": "true", "RUNNER_ENVIRONMENT": "github-hosted",
+                "RUNNER_OS": "Linux", "GITHUB_REPOSITORY": "fbnk/homelab-sentinel",
+                "GITHUB_EVENT_NAME": "push",
+                "GITHUB_REF": "refs/heads/review/systemd255-refproof-execution-v2",
+                "ImageOS": "ubuntu24", "ImageVersion": "20261129.29.1"}
+    require(all(env.get(k)==v for k,v in expected.items()),
+            "unexpected hosted workflow or image identity")
+    require(actual == hostname and re.fullmatch(r"runnervm[a-z0-9]{5}", actual),
+            "unexpected hosted runner hostname")
+
+
 def guard(hostname):
     require(sys.flags.isolated and os.geteuid() == 0 and os.getegid() == 0,
             "root isolated interpreter required")
-    require(os.environ.get("GITHUB_ACTIONS") == "true"
-            and os.environ.get("RUNNER_ENVIRONMENT") == "github-hosted"
-            and os.environ.get("RUNNER_OS") == "Linux", "not guarded hosted runner")
-    actual = socket.gethostname()
-    require(actual == hostname and re.fullmatch(r"fv-az[0-9]+-[0-9]+", actual),
-            "unexpected hosted runner hostname")
+    check_host_identity(hostname, socket.gethostname(), os.environ)
     release = dict(line.split("=", 1) for line in Path("/etc/os-release").read_text().splitlines() if "=" in line)
     require(release.get("ID","").strip('"') == "ubuntu"
             and release.get("VERSION_ID","").strip('"') == "24.04", "not Ubuntu 24.04")
@@ -154,7 +163,7 @@ def guard(hostname):
     version = ctl("--version").stdout.splitlines()[0]
     require(re.match(r"^systemd 255(?:\s|$)", version), "not systemd 255")
     hypervisor = command("/usr/bin/systemd-detect-virt", "--vm").stdout.strip()
-    require(hypervisor in {"microsoft", "kvm"}, "not expected disposable VM")
+    require(hypervisor == "microsoft", "not expected disposable VM")
     for p in (Path("/"), Path("/run"), Path("/run/systemd"), UNIT_DIR):
         s = p.lstat()
         require(stat.S_ISDIR(s.st_mode) and s.st_uid == s.st_gid == 0
