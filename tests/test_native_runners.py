@@ -5,6 +5,7 @@ These tests do not execute systemd units or claim native sandbox/rollback eviden
 import ast
 import errno
 import fcntl
+import gzip
 import io
 import json
 import importlib.util
@@ -45,6 +46,36 @@ from common import (
 )
 
 
+def pinned_runtime_fixture(manifest, compressed):
+    # A test fixture, never a new trust source for the native launcher.
+    # Bounded decode; exact sizes and immutable Git blob IDs are authoritative.
+    total = sum(size for _, _, size in manifest)
+    with gzip.GzipFile(fileobj=io.BytesIO(compressed), mode="rb") as stream:
+        raw = stream.read(total + 1)
+    if len(raw) != total:
+        raise SafetyError("Pinned test fixture has unexpected length")
+    entries = {}
+    offset = 0
+    for path, blob, size in manifest:
+        data = raw[offset:offset + size]
+        verify_git_blob_bytes(data, blob, size)
+        entries[path] = data
+        offset += size
+    return entries
+
+
+def pinned_payload_sources(namespace):
+    runtime = pinned_runtime_fixture(
+        namespace["RUNTIME"],
+        (NATIVE / "fixtures" / "runtime-6acfd64.bin.gz").read_bytes(),
+    )
+    for path, blob, size in namespace["RUNNER"]:
+        data = (NATIVE / path).read_bytes()
+        verify_git_blob_bytes(data, blob, size)
+        runtime[path] = data
+    return runtime
+
+
 class NativeRunnerSourceTests(unittest.TestCase):
     def extract_root_stager(self):
         source = (NATIVE / "bootstrap.sh").read_text()
@@ -57,11 +88,8 @@ class NativeRunnerSourceTests(unittest.TestCase):
         namespace = {"__name__": "native_stager_offline_test"}
         exec(compile(source, "embedded-root-stager.py", "exec"), namespace)
         manifest = namespace["ALL"]
-        def source_path(path):
-            if path in {"common.py", "rollback_runner.py", "sandbox_runner.py"}:
-                return NATIVE / path
-            return ROOT / path
-        payload = b"".join(source_path(path).read_bytes() for path, _, _ in manifest)
+        sources = pinned_payload_sources(namespace)
+        payload = b"".join(sources[path] for path, _, _ in manifest)
         verified = namespace["read_and_verify_payload"](io.BytesIO(payload))
         self.assertEqual(len(verified), 19)
 
@@ -86,7 +114,7 @@ class NativeRunnerSourceTests(unittest.TestCase):
                 target = stage / path
                 self.assertTrue(target.is_file())
                 self.assertEqual(target.stat().st_size, size)
-                self.assertEqual(target.read_bytes(), source_path(path).read_bytes())
+                self.assertEqual(target.read_bytes(), sources[path])
             self.assertEqual(
                 set(p.name for p in namespace["RUNNER_STAGE"].iterdir()),
                 {"common.py", "rollback_runner.py", "sandbox_runner.py", ".native-manifest"},
@@ -106,6 +134,20 @@ class NativeRunnerSourceTests(unittest.TestCase):
                 namespace["stage_verified_payload"](verified)
             self.assertEqual((target / "keep").read_text(), "preserve")
             self.assertFalse(namespace["RUNTIME_STAGE"].exists())
+
+    def test_pinned_runtime_fixture_rejects_tamper_truncation_and_trailing(self):
+        source, _ = self.extract_root_stager()
+        namespace = {"__name__": "native_fixture_offline_test"}
+        exec(compile(source, "embedded-root-stager.py", "exec"), namespace)
+        manifest = namespace["RUNTIME"]
+        fixture = (NATIVE / "fixtures" / "runtime-6acfd64.bin.gz").read_bytes()
+        expected = pinned_runtime_fixture(manifest, fixture)
+        raw = b"".join(expected[path] for path, _, _ in manifest)
+        mutated = bytes([raw[0] ^ 1]) + raw[1:]
+        for invalid in (mutated, raw[:-1], raw + b"unexpected"):
+            with self.subTest(length=len(invalid)):
+                with self.assertRaises(SafetyError):
+                    pinned_runtime_fixture(manifest, gzip.compress(invalid, mtime=0))
 
     def test_cleanup_manifest_is_compared_to_original_stager_table(self):
         source, _ = self.extract_root_stager()
@@ -587,11 +629,9 @@ class NativeRunnerSourceTests(unittest.TestCase):
             subprocess.run(["git", "init", "--quiet", str(repo)], check=True)
 
             expected_payload = bytearray()
+            sources = pinned_payload_sources(root_namespace)
             for path, blob, size in expected:
-                source = (NATIVE / path if path in {
-                    "common.py", "rollback_runner.py", "sandbox_runner.py"
-                } else ROOT / path)
-                data = source.read_bytes()
+                data = sources[path]
                 self.assertEqual(len(data), size, path)
                 hashed = subprocess.run(
                     ["git", "-C", str(repo), "hash-object", "-w", "--stdin"],
