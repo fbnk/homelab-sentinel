@@ -626,9 +626,9 @@ class NativeDiagnosticSafetyTests(unittest.TestCase):
                 "sandbox", RuntimeError(secret), directory=Path(directory)
             )
             raw = path.read_text()
-            self.assertIn("stage_id=AUTH\\n", raw)
-            self.assertIn("check_id=PROBE_PAYLOAD\\n", raw)
-            self.assertIn("failure_class=OTHER\\n", raw)
+            self.assertIn("stage_id=AUTH\n", raw)
+            self.assertIn("check_id=PROBE_PAYLOAD\n", raw)
+            self.assertIn("failure_class=OTHER\n", raw)
             self.assertNotIn(secret, raw)
             self.assertNotIn("RuntimeError(", raw)
             info = os.lstat(path)
@@ -656,6 +656,11 @@ class NativeDiagnosticSafetyTests(unittest.TestCase):
             ("START", "START_REQUEST"),
             ("AUTH", "PEER_IDENTITY"),
             ("REPORT", "PROBE_PAYLOAD"),
+            ("PROBE", "PROBE_CHECK_LOCAL"),
+            ("PROBE", "PROBE_CHECK_HELPER"),
+            ("PROBE", "PROBE_CHECK_UPLOAD"),
+            ("PROBE", "PROBE_CHECK_HELPER_UPLOAD"),
+            ("REPORT", "REPORT_AUTHENTICATED"),
             ("ACK", "ACK_SEND"),
             ("INACTIVE", "INACTIVE_SUCCESS"),
             ("CLEANUP", "FIXTURE_CLEANUP"),
@@ -668,9 +673,9 @@ class NativeDiagnosticSafetyTests(unittest.TestCase):
                     "sandbox", RuntimeError(secret), directory=Path(directory)
                 )
                 raw = path.read_text()
-                self.assertIn("result=HOLD\\n", raw)
-                self.assertIn(f"stage_id={stage}\\n", raw)
-                self.assertIn(f"check_id={check}\\n", raw)
+                self.assertIn("result=HOLD\n", raw)
+                self.assertIn(f"stage_id={stage}\n", raw)
+                self.assertIn(f"check_id={check}\n", raw)
                 self.assertNotIn("PASS", raw)
                 self.assertNotIn(secret, raw)
                 self.assertNotIn("argv", raw)
@@ -684,10 +689,10 @@ class NativeDiagnosticSafetyTests(unittest.TestCase):
                 "sandbox", RuntimeError("secret-shaped-output"), directory=Path(directory)
             )
             raw = path.read_text()
-            self.assertIn("stage_id=AUTH\\n", raw)
-            self.assertIn("check_id=PROBE_PAYLOAD\\n", raw)
-            self.assertIn("secondary_stage_id=CLEANUP\\n", raw)
-            self.assertIn("secondary_check_id=OWNED_STOP\\n", raw)
+            self.assertIn("stage_id=AUTH\n", raw)
+            self.assertIn("check_id=PROBE_PAYLOAD\n", raw)
+            self.assertIn("secondary_stage_id=CLEANUP\n", raw)
+            self.assertIn("secondary_check_id=OWNED_STOP\n", raw)
             self.assertNotIn("secret-shaped-output", raw)
 
     def test_unapproved_secondary_identifier_is_normalized(self):
@@ -701,64 +706,13 @@ class NativeDiagnosticSafetyTests(unittest.TestCase):
             'set_diagnostic_context("AUTH", "PEER_IDENTITY")',
             'set_diagnostic_context("PARSER", "PROBE_FRAME")',
             'set_diagnostic_context("PROBE", probe_check)',
+            'set_diagnostic_context("REPORT", "REPORT_AUTHENTICATED")',
             'set_diagnostic_context("ACK", "ACK_SEND")',
             'set_diagnostic_context("INACTIVE", "INACTIVE_SUCCESS")',
             'set_diagnostic_context("CLEANUP", "FIXTURE_CLEANUP")',
         ):
             self.assertIn(marker, source)
         self.assertIn("failure_class={failure_class}", source)
-        self.assertNotIn("str(exc)", source)
-        self.assertNotIn("repr(exc)", source)
-        self.assertNotIn("exc.args", source)
-
-
-class NativeDiagnosticSafetyTests(unittest.TestCase):
-    def test_allowlisted_stage_and_check_are_written_without_exception_content(self):
-        secret = "TOP-SECRET-NONCE-DO-NOT-LEAK"
-        with tempfile.TemporaryDirectory() as directory:
-            set_diagnostic_context("AUTH", "PROBE_PAYLOAD")
-            path = write_safe_diagnostic(
-                "sandbox", RuntimeError(secret), directory=Path(directory)
-            )
-            raw = path.read_text()
-            self.assertIn("stage_id=AUTH\\n", raw)
-            self.assertIn("check_id=PROBE_PAYLOAD\\n", raw)
-            self.assertIn("failure_class=OTHER\\n", raw)
-            self.assertNotIn(secret, raw)
-            self.assertNotIn("RuntimeError(", raw)
-            info = os.lstat(path)
-            self.assertTrue(stat.S_ISREG(info.st_mode))
-            self.assertEqual(stat.S_IMODE(info.st_mode), 0o600)
-            self.assertEqual(info.st_nlink, 1)
-
-    def test_invalid_diagnostic_ids_fail_closed(self):
-        with self.assertRaises(SafetyError):
-            set_diagnostic_context("AUTH", "UNTRUSTED-SECRET-CONTENT")
-        self.assertEqual(get_diagnostic_context()[:2], ("PREPARE", "OTHER"))
-
-    def test_secondary_cleanup_does_not_replace_primary_context(self):
-        set_diagnostic_context("REPORT", "PROBE_PAYLOAD")
-        set_secondary_diagnostic("CLEANUP", "OWNED_STOP")
-        stage, check, secondary = get_diagnostic_context()
-        self.assertEqual((stage, check), ("REPORT", "PROBE_PAYLOAD"))
-        self.assertEqual(secondary, ("CLEANUP", "OWNED_STOP"))
-
-    def test_unapproved_secondary_identifier_is_normalized(self):
-        set_secondary_diagnostic("CLEANUP", "SECRET-EXCEPTION-TEXT")
-        self.assertEqual(get_diagnostic_context()[2], ("CLEANUP", "OTHER"))
-
-    def test_sandbox_runner_has_allowlisted_stage_markers_and_no_raw_exception_output(self):
-        source = (NATIVE / "sandbox_runner.py").read_text()
-        for marker in (
-            'set_diagnostic_context("MANAGER", "EXECSTART_READBACK")',
-            'set_diagnostic_context("AUTH", "PEER_IDENTITY")',
-            'set_diagnostic_context("REPORT", "PROBE_FRAME")',
-            'set_diagnostic_context("REPORT", "PROBE_PAYLOAD")',
-            'set_diagnostic_context("ACK", "ACK_SEND")',
-            'set_diagnostic_context("INACTIVE", "INACTIVE_SUCCESS")',
-            'set_diagnostic_context("CLEANUP", "FIXTURE_CLEANUP")',
-        ):
-            self.assertIn(marker, source)
         self.assertNotIn("str(exc)", source)
         self.assertNotIn("repr(exc)", source)
         self.assertNotIn("exc.args", source)
