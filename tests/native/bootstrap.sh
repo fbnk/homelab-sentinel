@@ -14,8 +14,8 @@ ROOT_STAGER="$(cat <<'PY'
 import fcntl, hashlib, os, platform, signal, socket, stat, subprocess, sys
 from pathlib import Path
 
-RUNNER_COMMIT = "fda95b297ebded6e2a6ad03de010ec5995ec31ac"
-RUNNER_TREE = "a3638966d6db4f535d72f22bbefc19b8a9440efd"
+RUNNER_COMMIT = "e1c78574eac7ed0979b93423049efdb8af506e6f"
+RUNNER_TREE = "3ded2f503bc8b8ddf39617a6766f05f5d44e249f"
 RUNTIME_COMMIT = "6acfd6416ccff1efa07c1a0f925ca6584a8d5cf9"
 RUNTIME_TREE = "f1cdceea1822f53f9a009a726e7b3a1b20b74101"
 RUNNER_STAGE = Path("/opt/sentinel-alpha3-native-acceptance-runner")
@@ -24,7 +24,7 @@ LOCK = Path("/run/homelab-sentinel-native-acceptance.lock")
 RUNNER = (
     ("common.py", "bfbe65b5d322b516e4221b2d6d0a00ffa2011bc4", 37776),
     ("rollback_runner.py", "836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749),
-    ("sandbox_runner.py", "9416853c5da6ad1f5c2dac2b41359ca6c47dda79", 51632),
+    ("sandbox_runner.py", "5e42cabaf4970b6dc8e96f38b98cec2552f106f0", 58087),
 )
 RUNTIME = (
     ("deploy/install.py", "e2b4f4e943c3f9af1ab3f9507154e4765c3bb730", 43057),
@@ -307,7 +307,7 @@ root = sys.argv[1]
 manifest = (
     ("bfbe65b5d322b516e4221b2d6d0a00ffa2011bc4", 37776),
     ("836663c2fcd9831475fbeeb3d0d7fdfe63c78de1", 12749),
-    ("9416853c5da6ad1f5c2dac2b41359ca6c47dda79", 51632),
+    ("5e42cabaf4970b6dc8e96f38b98cec2552f106f0", 58087),
     ("e2b4f4e943c3f9af1ab3f9507154e4765c3bb730", 43057),
     ("39a7de384c774fbd447e99e395bace10566ad9a7", 994),
     ("5997dc1b55224ceb9d18c100af93831aa0f99c2d", 205),
