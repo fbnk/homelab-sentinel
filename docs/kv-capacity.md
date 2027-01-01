@@ -40,7 +40,7 @@ The tests simulate quota failures. A failed KV ordering read prevents the put; a
 
 ## Daily capacity model
 
-Cloudflare [KV pricing](https://developers.cloudflare.com/kv/platform/pricing/) and [KV limits](https://developers.cloudflare.com/kv/platform/limits/) (checked 30 December 2026): Free plan budgets 100,000 key reads, 1,000 key writes, 1,000 deletions and 1,000 lists per UTC day. Keys, not binding calls, drive read charges, including bulk and missing-key reads. Other workloads and dashboard/CLI operations share the allowance; a new namespace does not create independent quota. Check current limits before deploying.
+Cloudflare [KV pricing](https://developers.cloudflare.com/kv/platform/pricing/) and [KV limits](https://developers.cloudflare.com/kv/platform/limits/) (checked 1 January 2027): Free plan budgets 100,000 key reads, 1,000 key writes, 1,000 deletions and 1,000 lists per UTC day. Keys, not binding calls, drive read charges, including bulk and missing-key reads. Other workloads and dashboard/CLI operations share the allowance; a new namespace does not create independent quota. Check current limits before deploying.
 
 For one deployment with N registered hosts:
 
@@ -57,7 +57,23 @@ Example: the supplied timer is completion-relative (`OnUnitInactiveSec=3min`). U
 | Three hosts | 1,440 | 2,304 | 6,624 | -440 |
 | Two parallel two-host deployments (one widget and optional cron each) | 1,920 | 3,072 | 8,832 | -920 |
 
+With mixed completion-relative heartbeat intervals, the same nominal accounting gives:
+
+| Two hosts | Writes/day | Write headroom | Reads/day, one widget + one-minute cron |
+| --- | ---: | ---: | ---: |
+| 3 / 3 minutes | 960 | 40 (4%) | 4,416 |
+| 3 / 4 minutes | 840 | 160 (16%) | 4,296 |
+| 4 / 4 minutes | 720 | 280 (28%) | 4,176 |
+
+These are hypothetical steady-state counts under the same assumptions, not a recommendation to increase the heartbeat interval. In practice manual runs, retries, other workloads and schedule timing require additional headroom.
+
 Per day, Docker helper collection and Widget rendering do not add KV writes. Budget headroom for extras, not just normal cadence. For C regular writes/host and B additional daily writes, `floor((1000 - B)/C)` is the nominal number of hosts (clamp at zero); operate below that bound, not at it. If two hosts already take 960 writes/day, they leave only 40 for all other account activity and retries. Account-wide billing must be measured independently of namespace-level attribution. A change to heartbeat interval also changes outage detection; do not extend beyond the 540-second freshness threshold or disable notifications merely to fit quotas without considering monitoring needs.
+
+### Other Free plan limits
+
+The KV table is not a whole-account capacity guarantee. [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) also specify 100,000 requests/account/day, 10 ms CPU per HTTP or cron invocation, and five cron triggers/account. A status request loads all configured hosts: the protocol permits 1–32 hosts; direct and bulk modes have identical per-key accounting. A separate offline regression checks the 32-host boundary (empty and mixed fresh/stale/missing data) and rejects 33 configured hosts without storage reads or writes.
+
+[Durable Objects pricing](https://developers.cloudflare.com/durable-objects/platform/pricing/) specifies 100,000 DO requests/day and 13,000 GB-s/day; the SQLite-backed storage allowance is 5 million read rows, 100,000 written rows/day and 5 GB stored. A nominal one-minute active/diagnostic schedule attempts 1,440 coordinator requests/day per deployment, even though a busy or interval-limited coordinator may do less storage work. These are logical requests/operations, not Cloudflare-metered row counts or duration. Check provider metrics, other account workloads and current product limits separately; an exhausted Free allowance can result in failed operations. No actual provider-accounting conclusion follows from the offline tests.
 
 ### D1 alternative
 
