@@ -581,17 +581,125 @@ def send_ack(conn, nonce, token=None):
     conn.sendall(json.dumps(response, separators=(",", ":")).encode() + b"\n")
 
 
-def wait_inactive_success(unit, pid, invocation, timeout=80):
+class UnitReferences:
+    """One private sender; keep referenced unit state through authenticated exit/owned stop."""
+
+    manager_interface = "org.freedesktop.systemd1.Manager"
+    manager_path = "/org/freedesktop/systemd1"
+    allowed = frozenset(("homelab-sentinel-oss.service", "homelab-sentinel-oss-helper.service"))
+
+    def __init__(self):
+        self.bus = None
+        self.units = []
+
+    def __enter__(self):
+        # Never use the environment-selected default system bus in a privileged test.
+        from dbus.bus import BusConnection
+        self.bus = BusConnection("unix:path=/run/dbus/system_bus_socket")
+        try:
+            def broker(method, name):
+                return self.bus.call_blocking("org.freedesktop.DBus", "/org/freedesktop/DBus",
+                                              "org.freedesktop.DBus", method, "s", (name,), timeout=3)
+            self.owner = broker("GetNameOwner", "org.freedesktop.systemd1")
+            self.sender = self.bus.get_unique_name()
+            if (not self.owner.startswith(":") or not self.sender.startswith(":")
+                    or broker("GetConnectionUnixProcessID", self.owner) != 1):
+                raise SafetyError("Expected the system manager on the local system bus")
+            return self
+        except BaseException:
+            try:
+                self.bus.close()
+            except BaseException:
+                set_secondary_diagnostic("CLEANUP", "OTHER")
+            self.bus = None
+            raise
+
+    def manager(self, method, unit):
+        return self.bus.call_blocking(self.owner, self.manager_path, self.manager_interface,
+                                      method, "s", (unit,), timeout=3)
+
+    def hold(self, *units):
+        if (not units or len(set(units)) != len(units)
+                or set(units) - self.allowed or set(units).intersection(self.units)):
+            raise SafetyError("Invalid unit reference request")
+        for unit in units:
+            self.manager("RefUnit", unit)
+            self.units.append(unit)
+            path = self.manager("GetUnit", unit)
+            def get(name):
+                return self.bus.call_blocking(self.owner, path, "org.freedesktop.DBus.Properties",
+                                              "Get", "ss", ("org.freedesktop.systemd1.Unit", name), timeout=3)
+            if get("Id") != unit or self.sender not in get("Refs"):
+                raise SafetyError("Unit reference not held by this bus connection")
+
+    def __exit__(self, kind, value, traceback):
+        failed = False
+        for unit in reversed(self.units):
+            try:
+                self.manager("UnrefUnit", unit)
+            except BaseException:
+                failed = True
+        try:
+            # Disconnect also releases any ref acquired by an ambiguous timed-out call.
+            self.bus.close()
+        except BaseException:
+            failed = True
+        if failed:
+            if kind is None:
+                set_diagnostic_context("CLEANUP", "OTHER")
+                raise SafetyError("Could not release the private systemd unit references")
+            if get_diagnostic_context()[2] is None:
+                set_secondary_diagnostic("CLEANUP", "OTHER")
+        return False
+
+
+_EXIT_FIELDS = (
+    "Id", "Refs", "InvocationID", "ActiveState", "SubState", "MainPID", "Result",
+    "ExecMainPID", "ExecMainCode", "ExecMainStatus", "ExecMainStartTimestampMonotonic",
+    "ExecMainExitTimestampMonotonic", "InactiveEnterTimestampMonotonic",
+)
+
+
+def wait_inactive_success(refs, unit, pid, invocation, timeout=80):
     set_diagnostic_context("INACTIVE", "INACTIVE_SUCCESS")
+    if (unit not in refs.units or type(pid) is not int or pid <= 0
+            or not isinstance(invocation, str) or not re.fullmatch(r"[0-9a-f]{32}", invocation)
+            or invocation == "0" * 32):
+        raise SafetyError("Missing authenticated execution identity or unit reference")
     deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if show(unit, "ActiveState") == "inactive":
-            if show(unit, "InvocationID") != invocation or show(unit, "Result") != "success" or show(unit, "ExecMainStatus") != "0":
-                raise SafetyError("Unit invocation did not finish successfully")
+    while (remaining := deadline - time.monotonic()) > 0:
+        # systemd 255 systemctl show_one() prints selected fields from ONE GetAll reply.
+        # Refs, invocation, Unit and Service properties thus describe the same instant;
+        # never combine status defaults from a newly loaded object with an earlier ID.
+        result = systemctl("show", "--all", "--property=" + ",".join(_EXIT_FIELDS),
+                           unit, timeout=min(remaining, 5))
+        fields = {}
+        for row in result.stdout.splitlines():
+            key, sep, val = row.partition("=")
+            if not sep or key not in _EXIT_FIELDS or key in fields:
+                raise SafetyError("Unexpected systemd completion property")
+            fields[key] = val
+        if (fields.keys() != set(_EXIT_FIELDS) or fields["Id"] != unit
+                or refs.sender not in fields["Refs"].split() or not refs.bus.get_is_connected()
+                or fields["InvocationID"] != invocation):
+            raise SafetyError("Completion snapshot has wrong unit, sender or invocation")
+        state = fields["ActiveState"]
+        if state == "inactive":
+            if not (fields["SubState"] == "dead" and fields["MainPID"] == "0"
+                    and fields["ExecMainPID"] == str(pid) and fields["Result"] == "success"
+                    and fields["ExecMainCode"] == "1" and fields["ExecMainStatus"] == "0"):
+                raise SafetyError("Unit invocation did not exit normally with success")
+            times = [fields[k] for k in ("ExecMainStartTimestampMonotonic",
+                     "ExecMainExitTimestampMonotonic", "InactiveEnterTimestampMonotonic")]
+            if (not all(re.fullmatch(r"[1-9][0-9]{0,19}", t) for t in times)
+                    or not int(times[0]) <= int(times[1]) <= int(times[2])):
+                raise SafetyError("Unit completion timestamps are absent or inconsistent")
+            if time.monotonic() >= deadline:
+                raise SafetyError("Unit completion snapshot exceeded the bounded deadline")
             return
-        if show(unit, "MainPID") not in ("0", str(pid)):
-            raise SafetyError("Unit MainPID changed unexpectedly")
-        time.sleep(0.1)
+        if state not in ("activating", "active", "deactivating") or fields["MainPID"] not in ("0", str(pid)):
+            raise SafetyError("Probe failed or its MainPID changed")
+        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
     raise SafetyError("Unit did not become inactive within the bounded wait")
 
 
@@ -618,6 +726,11 @@ def assert_timer_baseline(installer):
 
 
 def run_oneshot(unit, role, canary, host_tmp_record, host_inode, baseline):
+    with UnitReferences() as refs:
+        return _run_oneshot(refs, unit, role, canary, host_tmp_record, host_inode, baseline)
+
+
+def _run_oneshot(refs, unit, role, canary, host_tmp_record, host_inode, baseline):
     host_tmp, host_tmp_snapshot = host_tmp_record
     server, socket_path, socket_snapshot = result_listener()
     nonce = secrets.token_hex(24)
@@ -636,6 +749,7 @@ def run_oneshot(unit, role, canary, host_tmp_record, host_inode, baseline):
         assert_loaded_probe(unit, expected_argv, override)
         assert_host_tmp_control(host_tmp_record)
         set_diagnostic_context("START", "START_REQUEST")
+        refs.hold(unit)
         systemctl("start", "--no-block", unit, timeout=5)
         set_diagnostic_context("START", "LIVE_INVOCATION")
         pid, invocation, _ = wait_live_invocation(unit)
@@ -643,7 +757,7 @@ def run_oneshot(unit, role, canary, host_tmp_record, host_inode, baseline):
         set_diagnostic_context("ACK", "ACK_SEND")
         send_ack(conn, nonce)
         conn.close()
-        wait_inactive_success(unit, pid, invocation)
+        wait_inactive_success(refs, unit, pid, invocation)
         assert_host_tmp_control(host_tmp_record)
         return override, override_snapshot
     except BaseException:
@@ -691,6 +805,13 @@ def assert_credential_host_control(token):
 
 def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inode, token,
                            collector_baseline, helper_baseline):
+    with UnitReferences() as refs:
+        return _start_upload_and_probe(refs, unit, helper_unit, canary, host_tmp_record, host_inode, token,
+                                      collector_baseline, helper_baseline)
+
+
+def _start_upload_and_probe(refs, unit, helper_unit, canary, host_tmp_record, host_inode, token,
+                           collector_baseline, helper_baseline):
     host_tmp, host_tmp_snapshot = host_tmp_record
     upload_listener, helper_listener = result_listener_pair()
     upload_server, upload_socket_path, upload_socket_snapshot = upload_listener
@@ -737,6 +858,7 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
         assert_loaded_probe(helper_unit, helper_argv, helper_override)
         assert_host_tmp_control(host_tmp_record)
         set_diagnostic_context("START", "START_REQUEST")
+        refs.hold(unit, helper_unit)
         systemctl("start", "--no-block", unit)
         set_diagnostic_context("START", "LIVE_INVOCATION")
         upload_pid, upload_invocation, upload_cgroup = wait_live_invocation(unit, timeout=min(75, remaining()))
@@ -773,7 +895,7 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
         send_ack(helper_conn, helper_nonce)
         helper_conn.close()
         helper_conn = None
-        wait_inactive_success(helper_unit, helper_pid, helper_invocation, timeout=min(75, remaining()))
+        wait_inactive_success(refs, helper_unit, helper_pid, helper_invocation, timeout=min(75, remaining()))
         sequence.advance("helper-inactive")
         assert_credential_host_control(token)
         assert_host_tmp_control(host_tmp_record)
@@ -788,7 +910,7 @@ def start_upload_and_probe(unit, helper_unit, canary, host_tmp_record, host_inod
         set_diagnostic_context("ACK", "ACK_SEND")
         send_ack(final_conn, nonce)
         final_conn.close()
-        wait_inactive_success(unit, upload_pid, upload_invocation, timeout=min(75, remaining()))
+        wait_inactive_success(refs, unit, upload_pid, upload_invocation, timeout=min(75, remaining()))
         sequence.advance("upload-inactive")
         sequence.complete()
         return (collector_override, collector_snapshot), (helper_override, helper_snapshot)
@@ -936,6 +1058,9 @@ def main():
         installer = load_installer(STAGE)
         set_diagnostic_context("PREPARE", "INITIAL_STATE")
         assert_initially_clean(installer)
+        # Fail before creating canaries or installing units if python3-dbus/local PID1 is unavailable.
+        with UnitReferences():
+            pass
         set_diagnostic_context("PREPARE", "NETWORK_CONTROL")
         host_network_controls()
         set_diagnostic_context("PREPARE", "PROBE_CREATE")

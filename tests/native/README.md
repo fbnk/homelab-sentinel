@@ -94,6 +94,18 @@ kernel failure, power loss, or an actual systemd command failure.
 
 ## Sandbox runner
 
+The test-only sandbox runner requires `python3-dbus` for `/usr/bin/python3` on
+`test01`; the collector and installer do not depend on it. Before creating its
+probe or installing units, it verifies the fixed local system bus and that PID
+1 owns the systemd manager name. A dedicated bus connection holds `RefUnit`
+through each authenticated probe's completion check and owned-stop handling;
+both units are held together for the overlapping upload/helper test. An empty
+invocation or zeroed post-GC metadata is not success. The completion check
+requires the same authenticated invocation and PID, normal exit with status 0,
+inactive/dead state, coherent monotonic timestamps, and a live reference from
+the private sender in the same property snapshot. Offline controls use no real
+system manager and do not replace the required systemd 255 native validation.
+
 `sandbox` probes the installed local collector, upload collector and helper
 under their real installed systemd unit names. Temporary runtime drop-ins
 replace only `ExecStart`; the effective command argv, fragment path,
