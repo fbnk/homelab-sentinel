@@ -227,9 +227,12 @@ class Operator:
     def accept(self):
         self.started=time.monotonic(); self.deploy_state(False,True)
         self.timer=threading.Timer(max(0,55*60-(time.monotonic()-self.started)),self.stop,kwargs={"automatic":True}); self.timer.daemon=True; self.timer.start()
-        print("First Cron probe must construct the DO before incident persistence. Dashboard: confirm constructed + state_read/probe_state_invalid; no state_write/delivery_start.")
-        if input(f"Confirm pre-persistence Constructor observed (PRE-PERSIST {self.run}): ").strip()!=f"PRE-PERSIST {self.run}": raise Hold("Pre-persistence constructor evidence missing.")
-        self.record("constructor_before_persistence",operator_confirmed=True)
+        print("Check the first Cron probe: constructed + state_read/probe_state_invalid before persistence, no write/send. Use NOT-OBSERVED only for missing visibility; FAIL for any observed contradiction.")
+        unavailable=f"NOT-OBSERVED {self.run}"
+        pre=input(f"PRE-PERSIST {self.run}, {unavailable}, or FAIL {self.run}: ").strip()
+        if pre not in (f"PRE-PERSIST {self.run}",unavailable): raise Hold("Pre-persistence probe failed or response invalid.")
+        baseline=pre!=unavailable
+        self.record("constructor_before_persistence",status="PASS" if baseline else "NOT-OBSERVED",operator_confirmed=baseline)
         self.deploy_state(True,True)
         self.wait_healthy(); self.wait("node-a","stale",self.started+30*60)
         if input(f"Confirm exactly one real Pushover ALERT | node-a | Heartbeat (PUSH-ALERT {self.run}): ").strip()!=f"PUSH-ALERT {self.run}": raise Hold("Real alert push not confirmed.")
@@ -240,10 +243,14 @@ class Operator:
         self.deploy_state(False,True)
         if self.stop_requested.is_set(): raise Hold("Automatic T+55 stop.")
         print("Dashboard Logs: compare constructor before persistence and later constructor. Same $workers.durableObjectId, distinct $metadata.requestId; second request correlates state_read -> probe_state_active. Count every constructor. No state_write/delivery_start and no Pushover push during probe. Never copy IDs/raw logs.")
-        count=input("Total constructor events observed (count every event): ").strip()
-        if not count.isdigit() or int(count)<2: raise Hold("Constructor evidence incomplete.")
-        if input(f"Confirm same provider DO ID, distinct request IDs, active-probe correlation, no probe write/send (DO-EVIDENCE {self.run}): ").strip()!=f"DO-EVIDENCE {self.run}": raise Hold("Provider-native DO evidence not confirmed.")
-        self.record("provider_identity",constructor_count=int(count),same_do_id=True,distinct_request_ids=True,active_probe_correlated=True,no_probe_write=True,no_probe_send=True)
+        proof=input(f"DO-EVIDENCE {self.run} for complete evidence, {unavailable} only for missing visibility, FAIL {self.run} for any observed contradiction: ").strip()
+        if proof==unavailable:
+            self.record("provider_identity",status="NOT-OBSERVED")
+        elif proof==f"DO-EVIDENCE {self.run}" and baseline:
+            count=input("Total constructor events observed (count every event): ").strip()
+            if not count.isascii() or not count.isdigit() or int(count)<2: raise Hold("Constructor evidence incomplete.")
+            self.record("provider_identity",status="PASS",constructor_count=int(count),same_do_id=True,distinct_request_ids=True,active_probe_correlated=True,no_probe_write=True,no_probe_send=True)
+        else: raise Hold("Provider probe failed, baseline missing, or response invalid.")
         self.deploy_state(True,True)
         if self.stop_requested.is_set(): raise Hold("Automatic T+55 stop.")
         if bounded_input(f"Delete only sentinel:v1:node-a in this KV namespace (DELETE-KV {self.run}): ",self.started+55*60)!=f"DELETE-KV {self.run}": raise Hold("KV deletion not authorized.")
