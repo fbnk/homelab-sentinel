@@ -150,9 +150,25 @@ manager journal recorded STARTING, successful deactivation and FINISHED
 showed an empty InvocationID and zeroed execution timestamps. This strongly
 supports loss of inactive unit state through garbage collection, but does not
 directly prove the GC event or provide an explicit process exit code. The
-reference-based completion proof above is a targeted runner correction, not
-yet native validation or permission to replay. Preserve the prior HOLD evidence
-and require a separate native systemd 255 reference control before replaying.
+reference-based completion proof above is a targeted runner correction.
+
+A separate native synthetic reference control on 2027-01-01 on test01
+(systemd 255.4) used the exact sandbox runner source from commit
+`e1c78574eac7ed0979b93423049efdb8af506e6f`, blob
+`5e42cabaf4970b6dc8e96f38b98cec2552f106f0`. The operator-provided output
+reported both references held, successful immediate and delayed completion
+checks (at least five seconds), rejection of wrong invocation and PID and an
+actual exit status 1, exact transient unit absence after reference release,
+a fresh successful invocation under the same name, and actual reference loss
+causing the expected cleanup HOLD. Proof and postflight both returned 0.
+A separate read-only postflight confirmed the expected retained Sentinel state,
+empty synthetic inventory and unchanged prior diagnostic identity, without
+reading the diagnostic contents. This was an isolated transient-unit control,
+not execution of the installed Sentinel sandbox runner. Native acquisition
+was after start but before acknowledgement and exit; pre-start acquisition
+ordering remains covered offline only. The historical GC cause is not proven.
+The prior HOLD evidence remains preserved; neither cleanup nor replay is
+implied by this control.
 
 These are active probes of the installed units with a temporary test payload
 in place of the normal application command. They do not prove normal
@@ -182,8 +198,9 @@ Earlier native rollback evidence covers fresh install, upload onboarding and
 reinstall compensation following controlled ordinary exceptions on test01; it
 does not establish crash or power-loss recovery. The later sandbox replay
 described above remains HOLD. Offline tests and CI do not establish native
-sandbox PASS; the corrected runner requires independent review, a successful
-isolated systemd 255 control and a separately authorized native replay.
+sandbox PASS. The isolated systemd 255 control described above passed;
+independent review of the integration candidate and separately authorized
+cleanup and native replay remain required.
 
 
 ## Typed systemd credential policy
