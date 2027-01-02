@@ -80,6 +80,7 @@ class StatusCheckTests(unittest.TestCase):
         self.assertIsNone(req.data)
         self.assertEqual(req.get_header("Authorization"), "Bearer " + TOKEN)
         self.assertEqual(req.get_header("Accept"), "application/json")
+        self.assertEqual(req.get_header("User-agent"), "Homelab-Sentinel-StatusCheck/1")
         response.read.assert_called_once_with(MAX_RESPONSE + 1)
         proxy, redirect, https = build.call_args.args
         self.assertEqual(proxy.proxies, {})
@@ -201,14 +202,14 @@ class StatusCheckTests(unittest.TestCase):
 
     @patch.object(request, "build_opener")
     def test_http_and_network_failures_are_sanitized_without_body_reads(self, build):
-        for code in (401, 503):
+        for code in (401, 403, 503):
             with self.subTest(code=code):
                 build.reset_mock(return_value=True)
                 body = Mock()
                 opened = build.return_value.open
-                opened.side_effect = urllib.error.HTTPError(ORIGIN, code, PRIVATE, {}, body)
+                opened.side_effect = urllib.error.HTTPError(ORIGIN, code, PRIVATE, {"X-Private": PRIVATE}, body)
                 result, _ = self.invoke(ORIGIN)
-                self.assertEqual(result, (1, "", FAILURE))
+                self.assertEqual(result, (1, "", f"Status check failed; HTTP {code}.\n"))
                 opened.assert_called_once()
                 body.read.assert_not_called()
                 body.close.assert_called_once()
@@ -267,7 +268,7 @@ class StatusCheckTests(unittest.TestCase):
                     result, _ = self.invoke(ORIGIN)
                     self.assertEqual(result[0], 0 if status == 200 else 1)
                     if status != 200:
-                        self.assertEqual(result, (1, "", FAILURE))
+                        self.assertEqual(result, (1, "", f"Status check failed; HTTP {status}.\n"))
                     self.assertEqual(calls, [(ORIGIN + "/v1/status", "example.invalid", False,
                                               "GET", "Bearer " + TOKEN)])
                     self.assertEqual(len(contexts), 1)
