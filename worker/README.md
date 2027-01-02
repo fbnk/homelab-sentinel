@@ -1,4 +1,4 @@
-# Status API (0.1.0-alpha.2)
+# Status API (0.1.0-alpha.3)
 
 The Worker uses standard Web APIs and defaults to the STATUS_KV binding. An optional experimental D1 backend has been validated in isolated staging and a 72-hour single-host deployment. No runtime npm package is required. Offline tests run on Node.js 22+ with in-memory KV and local SQLite, not the Cloudflare runtime.
 

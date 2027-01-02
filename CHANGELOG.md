@@ -1,17 +1,33 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-alpha.3
 
-Candidate work for alpha.3; version metadata remains alpha.2 until an explicit release decision. Existing alpha.2 results are historical, not candidate acceptance.
+Experimental prerelease focused on installation, recovery semantics, widgets and diagnostics.
 
-- Document the [extended alpha.2 two-host operational evidence](docs/alpha2-operational-validation.md) and [first-run and optional multi-host onboarding](docs/first-run-and-onboarding.md).
-- In `--send` mode, return exit 1 with a concise, sanitized diagnostic for runtime upload failures; retain exit 2 for invalid usage/configuration and exit 0 for accepted uploads.
-- Support explicit [configuration-preserving reinstall](deploy/README.md#configuration-preserving-reinstall) after a complete managed uninstall, with retained credentials and ordinary-failure rollback; never auto-start or enable units. Target-system reinstall acceptance remains open.
-- Distinguish intentionally disabled recovery monitors from unknown observations, including Worker, helper and widget handling. Wire schema remains v1; [Worker-first upgrade and rollback order](docs/recovery-monitor-disabled.md) is required because the alpha.2 Worker rejects the new enum value.
-- Add local [per-host widget accents](widget/README.md#per-host-accents) without changing health indicators, plus offline rendering/connection tests. Actual iOS/Scriptable acceptance remains open.
-- Expand offline [notification entrypoint tests](worker/README.md#offline-tests), [storage operation accounting](docs/kv-capacity.md), and [DNS/VIP semantics regressions](docs/dns-vip-semantics.md). Simulated coordinator reconstruction, local SQLite operation counts and DNS status-policy tests are not proof of Cloudflare runtime restart, billing behavior or physical failover.
+### Changes
 
-See the [remaining acceptance checks](docs/alpha3-acceptance.md). No release, live-candidate deployment or production-readiness claim follows from these changes.
+- Explicit configuration-preserving reinstall after managed uninstall, with ordinary-failure rollback and no automatic activation.
+- Local-only installation and configuration checks; clearer sanitized upload failure exit codes.
+- Intentionally disabled recovery monitor distinguished from unknown; wire schema remains v1. Follow the [Worker-first upgrade and rollback order](docs/recovery-monitor-disabled.md).
+- Per-host widget accents and deterministic host ordering.
+- Official HTTPS status checker with explicit client identity and sanitized numeric HTTP errors.
+- Expanded offline notification, storage accounting, DNS/VIP and mixed-version recovery tests; onboarding and operational documentation.
+
+### Acceptance
+
+Local-only installation, retained-configuration reinstall and ordinary-failure rollback evidence accepted; isolated private Worker deployment and final dashboard-verified STOP passed. Dual-host widget layout observed. Offline notification and recovery evidence accepted within its scope. No live notification delivery claim.
+
+### Known limitations
+
+- Experimental alpha prerelease; not production-ready or a sole source of critical alerts.
+- Native systemd sandbox acceptance remains incomplete (#30); ordinary-failure rollback was observed, not crash-durable recovery.
+- D1 remains experimental and opt-in; KV is the default. No automatic migration, dual writes or fallback.
+- Live Cloudflare status-check requests returned HTTP 403; the cause remains unconfirmed. The new client identity and numeric diagnostics have not been live-validated. Regular collector upload in this candidate's isolated live test was not observed.
+- Real Pushover alert/recovery delivery remains unverified (#9). Offline notification tests do not establish real delivery or Cloudflare coordinator restart persistence.
+- Real DNS/VIP failover and automatic iOS refresh timing remain unverified; iOS controls refresh scheduling. Offline rendering and observed dual-host layout do not establish all live error states.
+- Historical alpha.2 operational evidence is not live alpha.3 acceptance.
+
+See [acceptance checks](docs/alpha3-acceptance.md) and [alpha.2 operational evidence](docs/alpha2-operational-validation.md).
 
 ## 0.1.0-alpha.2
 
