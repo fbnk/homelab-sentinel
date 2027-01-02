@@ -350,9 +350,13 @@ test("widget: host accents follow exact identifier across all sizes, host positi
     let w=a.render(m,family,custom);
     assert.equal(coloredText(w,"node-a"),"#DE1234");
     assert.equal(coloredText(w,"node-b"),family==="small"?undefined:"#ABCDEF");
-    w=a.render({...m,hosts:[...m.hosts].reverse()},family,custom);
-    assert.equal(coloredText(w,"node-b"),"#ABCDEF");
-    assert.equal(coloredText(w,"node-a"),family==="small"?undefined:"#DE1234");
+    const reversed={...m,hosts:[...m.hosts].reverse()};
+    w=a.render(reversed,family,custom);
+    assert.equal(coloredText(w,"node-a"),"#DE1234");
+    assert.equal(coloredText(w,"node-b"),family==="small"?undefined:"#ABCDEF");
+    if(family!=="small")assert.ok(texts(w).indexOf("node-a")<texts(w).indexOf("node-b"));
+    assert.deepEqual(plain(reversed.hosts.map(h=>h.name)),["node-b","node-a"]);
+    assert.equal(coloredText(a.render(reversed,family,custom,"node-b"),"node-b"),"#ABCDEF");
   }
   // Existing vector wordmark code must receive the same accents, not just
   // the fallback text rendering used by the other tests.
@@ -361,6 +365,8 @@ test("widget: host accents follow exact identifier across all sizes, host positi
     assert.deepEqual(outlineColors(native.render(view,family,custom)),
       family==="small"?["#DE1234"]:["#DE1234","#ABCDEF"]);
     assert.deepEqual(outlineColors(native.render(view,family,custom,"node-b")),["#ABCDEF"]);
+    assert.deepEqual(outlineColors(native.render({...view,hosts:[...view.hosts].reverse()},family,custom)),
+      family==="small"?["#DE1234"]:["#DE1234","#ABCDEF"]);
   }
 });
 

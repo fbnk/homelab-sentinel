@@ -464,7 +464,8 @@ function render(view,family,prefs,selector="",demo=false) {
   const w=new ListWidget();w.backgroundColor=color(C.bg);w.setPadding(12,13,11,13);w.spacing=0;
   w.refreshAfterDate=new Date(Date.now()+300000);
   const lang=prefs.lang||"en";
-  const hosts=selector?view.hosts.filter(h=>h.name===selector):view.hosts;
+  const hosts=selector?view.hosts.filter(h=>h.name===selector):
+    [...view.hosts].sort((a,b)=>a.name<b.name?-1:a.name>b.name?1:0);
   const head=stack(w,true);txt(head,"HOMELAB SENTINEL",family==="small"?10:12,C.text,true);
   head.addSpacer();if(demo)txt(head,"DEMO",9,C.warn,true);
   w.addSpacer(7);
