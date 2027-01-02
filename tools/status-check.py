@@ -79,7 +79,8 @@ def fetch_status(origin, token):
     )
     req = request.Request(origin + "/v1/status", method="GET",
                           headers={"Authorization": "Bearer " + token,
-                                   "Accept": "application/json"})
+                                   "Accept": "application/json",
+                                   "User-Agent": "Homelab-Sentinel-StatusCheck/1"})
     try:
         with opener.open(req, timeout=15) as result:
             if result.status != 200:
@@ -116,6 +117,9 @@ def main():
         print("HTTP 200; configured hosts:", len(hosts))
         for name in sorted(hosts):
             print(name, hosts[name])
+    except urllib.error.HTTPError as error:
+        print(f"Status check failed; HTTP {error.code}.", file=sys.stderr)
+        return 1
     except (OSError, ValueError, TypeError, RecursionError, EOFError,
             KeyboardInterrupt, getpass.GetPassWarning, http.client.HTTPException):
         # Exception messages may contain the origin, token, or private snapshot.
