@@ -1,6 +1,6 @@
 # First-run acceptance checklist (#13)
 
-This is a test procedure, not an acceptance report. It covers the unprivileged local-only portion of [first-run onboarding](first-run-and-onboarding.md) on the unreleased candidate. It does not replace the managed installation, rollback, remote onboarding or release gates in [alpha.3 acceptance](alpha3-acceptance.md).
+This is a test procedure, not an acceptance report. It covers the unprivileged local-only portion of [first-run onboarding](first-run-and-onboarding.md) on the alpha.3 prerelease. It does not replace the managed installation, rollback, remote onboarding or release gates in [alpha.3 acceptance](alpha3-acceptance.md).
 
 ## Preconditions
 

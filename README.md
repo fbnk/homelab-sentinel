@@ -4,7 +4,7 @@ Your homelab. At a glance.
 
 Lightweight, privacy-first infrastructure monitoring for self-hosters. Start with one Linux server and grow with your homelab. Optional external heartbeat monitoring, Pushover notifications and read-only iOS widgets use your own Cloudflare account. No second local server or inbound port forwarding is required for the default setup. Remote monitoring sends selected metrics and check results to Cloudflare; notification messages include host identifiers and incident categories.
 
-## 0.1.0-alpha.2 | Optional D1 storage and stability validation
+## 0.1.0-alpha.3 | Installation, recovery and diagnostics (experimental prerelease)
 
 Python 3.11+ and the standard library only for the agent; Node.js 22+ for Worker tests. This is an early alpha, not a production replacement. Ubuntu 24.04 with systemd is the initial tested Linux installation target.
 
